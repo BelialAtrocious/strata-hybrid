@@ -1,0 +1,81 @@
+"""Assemble a redistributable strata-hybrid release zip.
+
+Includes the manager EXE and the engine/runtime parts of backend/.
+Excludes model weights, prepared model artifacts (pack, mtp, dense/trunk),
+logs and machine-local settings; those are created by one-click setup.
+"""
+from pathlib import Path
+import json, os, sys, zipfile
+
+VERSION = "1.2.0"
+src = Path(__file__).resolve().parent
+proj = src.parent
+dist = proj.parent / "dist"
+backend = proj / "backend"
+exe = proj / "strata-hybrid.exe"
+
+DEFAULT_SETTINGS = {
+    "Context": "262144", "Resident": "32768", "KV": "nvfp4", "Reserve": "1536",
+    "Spec": "3", "Threshold": "0.5", "Effort": "high", "Budget": "0",
+    "Vision": "开启", "Threads": "6", "Port": "8179",
+    "temperature": "1", "top_p": "0.95", "top_k": "20", "seed": "",
+    "Experimental": "自动", "Mmq": "自动", "Dense": "自动", "Proven": "自动",
+    "Expdec": "自动", "Down": "自动", "Proxy": "自动", "StreamOff": "自动",
+    "Deterministic": "关闭", "R": "auto", "DR": "auto", "MinB": "auto",
+    "Prefill": "auto", "Cache": "0", "Slots": "4", "Pin": "auto", "Keep": "auto",
+    "PleIo": "direct", "LargePages": "开启", "PleOn": "开启", "MtpOn": "开启",
+    "DenseSame": "开启", "Host": "127.0.0.1", "Browser": "关闭", "ImageTokens": "1024",
+    "Pack": "", "Native": "", "Ple": "", "Profile": "", "MtpDir": "", "Tokenizer": "",
+    "Projector": "", "Reader": "", "PythonExe": "",
+}
+
+
+def include(rel: Path) -> bool:
+    parts = rel.parts
+    if any(p in ("__pycache__", "logs", "tests") for p in parts):
+        return parts[-1] == "tests" and len(parts) == 1 and False
+    if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new"):
+        return False
+    return True
+
+
+def main():
+    if not exe.is_file():
+        sys.exit("strata-hybrid.exe not found; run build.ps1 first")
+    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py"):
+        if not (backend / need).is_file():
+            sys.exit(f"backend incomplete: missing {need}")
+    dist.mkdir(exist_ok=True)
+    out = dist / f"strata-hybrid-{VERSION}.zip"
+    if out.exists():
+        out.unlink()
+    count = 0
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
+        def add(path: Path, arc: str):
+            nonlocal count
+            z.write(path, arc)
+            count += 1
+        add(exe, "strata-hybrid.exe")
+        for doc in ("使用说明.md", "LICENSE", "THIRD-PARTY.md"):
+            add(proj / doc, doc)
+        add(proj / "README.md", "README.md")
+        z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
+        for item in ("bin", "runtime", "terminal", "Kickskii.json", "LICENSE", "launch.py", "expert-profile-40x256.bin"):
+            path = backend / item
+            if path.is_file():
+                add(path, "backend/" + item)
+                continue
+            for root, dirs, files in os.walk(path):
+                dirs[:] = [d for d in dirs if d not in ("__pycache__", "logs", ".venv")]
+                for name in files:
+                    p = Path(root) / name
+                    rel = p.relative_to(backend)
+                    if p.suffix.lower() in (".pyc", ".log", ".tmp", ".new"):
+                        continue
+                    add(p, "backend/" + rel.as_posix())
+    size = out.stat().st_size / 1024 / 1024
+    print(f"{out}  {size:.1f} MiB  {count} files")
+
+
+if __name__ == "__main__":
+    main()

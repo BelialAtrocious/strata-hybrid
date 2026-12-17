@@ -1,0 +1,17 @@
+# 运行与构建产物
+/dist/
+*.zip
+/strata-hybrid.exe
+
+# 后端运行时与派生模型（由发布包提供或由一键配置生成，不纳入源码仓库）
+/backend/
+
+# 归档资料（本地保留）
+/archive/
+
+# 临时文件
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.new

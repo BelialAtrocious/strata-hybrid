@@ -1,0 +1,306 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Markup;
+using Forms=System.Windows.Forms;
+using Settings=System.Collections.Generic.Dictionary<string,string>;
+using Obj=System.Collections.Generic.Dictionary<string,object>;
+
+partial class Manager {
+    static readonly string themeFile=Path.Combine(data,"theme.txt");
+    static readonly string[] night="062920 090F15 0B141D 0E171F 101A23 14212C 18232F 194642 1B2A36 215473 23313C 265069 28394B 283B4B 296872 2D3B45 304254 365063 36DFAD 405465 42E4BB 43C9AC 44DFB1 50E6BA 528398 57E5BD 68EBC5 69D7F5 8CE2CA 95ACBF ACC5D6 AED1E2 B0C8D8 CEE0EB E4EEF5 E5F1FA".Split(' ');
+    static readonly string[] day="FFFFFF EFF4F8 F3F8FB E9F0F4 FFFFFF FFFFFF F4F8FB D5F2EA E5EEF4 215473 D3E0E8 CFE5F3 C8D8E2 E2ECF4 296872 D5E1E9 BFD0DB A2BDCC 007D64 9EB3C3 09856D 008571 008668 00795F 608CAB 00775E 006855 09678B 00765E 50687B 526E82 30586F 3B586E 254358 172F42 1B354A".Split(' ');
+    static Window LoadWindow(){
+        using(var r=new StreamReader(Resource("view"))){
+            var xaml=Regex.Replace(r.ReadToEnd(),"#([0-9A-F]{6})","{DynamicResource $1}");
+            return (Window)XamlReader.Parse(xaml);
+        }
+    }
+    bool light;
+    bool followSystem;
+    static bool WindowsLight(){
+        try{
+            return !Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1),0);
+        }catch(System.Security.SecurityException){return true;}
+        catch(UnauthorizedAccessException){return true;}
+    }
+    void InitTheme(){
+        var picker=Get<ComboBox>("Theme");
+        var modes=new[]{"system","light","dark"};
+        picker.ItemsSource=new[]{"跟随系统","浅色","深色"};
+        string saved=File.Exists(themeFile)?File.ReadAllText(themeFile).Trim():"system";
+        picker.SelectedIndex=Math.Max(0,Array.IndexOf(modes,saved));
+        followSystem=picker.SelectedIndex==0;
+        SetTheme(followSystem?WindowsLight():picker.SelectedIndex==1);
+        picker.SelectionChanged+=(s,e)=>Guard(()=>{
+            followSystem=picker.SelectedIndex==0;
+            SetTheme(followSystem?WindowsLight():picker.SelectedIndex==1);
+            Write(themeFile,modes[picker.SelectedIndex]);
+        });
+    }
+    void SetTheme(bool useLight){
+        light=useLight;
+        for(int i=0;i<night.Length;i++)w.Resources[night[i]]=new SolidColorBrush((Color)ColorConverter.ConvertFromString("#"+(light?day[i]:night[i])));
+        SelectPage(page);
+        if(w.IsLoaded)DarkFrame();
+    }
+    string group,clearMarker="";
+    static readonly string[] flags={"Experimental","Mmq","Dense","Proven","Expdec","Down","Proxy","StreamOff"};
+    readonly string[] paths={"Pack","Native","Ple","Profile","MtpDir","Tokenizer","Projector","Reader","PythonExe"};
+    string Endpoint(){string host=Value("Host");return "http://"+(host=="0.0.0.0"?"127.0.0.1":host)+":"+Value("Port");}
+    string Python(){return Value("PythonExe")==""?FileAt("runtime/python.exe"):Value("PythonExe");}
+    void OpenChat(){Process.Start(endpoint+"/");}
+    void SetValue(string key,string value){var c=inputs[key];if(c is ComboBox)((ComboBox)c).SelectedItem=value;else ((TextBox)c).Text=value;}
+    void Toggle(string key,string title,string initial="关闭"){Field(key,title,initial,"开启","关闭");}
+    void AdvancedControls(){
+        group="Flags";
+        string[] names={"GFX103X 实验内核","PREFILL_MMQ","DENSE_I8 + UPMIX / F32O","ROUTE / HC_Q8 / TSUM","EXPDEC · Gate / Up","EXPDEC_DOWN","MTP · 2-bit 草稿代理","禁用 SH_STREAM"};
+        for(int i=0;i<flags.Length;i++)Field(flags[i],names[i],"自动","自动","开启","关闭");
+        Toggle("Deterministic","确定性模式");
+        group="Kernels";Field("R","EXPDEC R","auto");Field("DR","EXPDEC DR","auto");Field("MinB","EXPDEC MINB","auto");
+        group="Memory";Field("Prefill","预填充块 · tokens","auto");Field("Cache","会话缓存 · MiB","0");Field("Slots","会话缓存槽位","4");
+        Field("Pin","Arena Pin · GiB","auto");Field("Keep","RAM Keep · GiB","auto");Field("PleIo","PLE 读取方式","direct","direct","mmap","ram");
+        Toggle("LargePages","大页优化（管理员）","开启");Toggle("PleOn","启用 PLE","开启");Toggle("MtpOn","启用 MTP","开启");Toggle("DenseSame","Native 同时用于 Dense","开启");
+        Field("Host","监听地址","127.0.0.1");Toggle("Browser","就绪后打开聊天");Field("ImageTokens","视觉 token 上限","1024");
+        group=null;
+        string[] labels={"Pack 目录","Native GGUF","PLE 分片","专家 Profile","MTP 目录","Tokenizer","视觉 mmproj","视觉程序","Python 程序"};
+        for(int i=0;i<paths.Length;i++)AddPath(paths[i],labels[i]);
+        ((TextBox)inputs["Native"]).TextChanged+=(s,e)=>UpdateModel();
+        foreach(string key in flags.Concat(new[]{"R","DR","MinB","KV"})){
+            if(inputs[key] is ComboBox)((ComboBox)inputs[key]).SelectionChanged+=(s,e)=>UpdatePreset();
+            else ((TextBox)inputs[key]).TextChanged+=(s,e)=>UpdatePreset();
+        }
+        Bind("Advanced",()=>SelectPage(3));Bind("AdvancedSave",()=>Save(true));
+        Bind("Fast",()=>Preset(1));Bind("Strict",()=>Preset(2));Bind("Neutral",()=>Preset(0));
+        Bind("Bundled",RestoreBundled);
+        Bind("Detect",()=>{string dir=Folder();if(dir!=null)Detect(dir);});
+        Bind("ClearLog",()=>{if(engineLog){var s=Tail(FileAt("Kickskii.log"));clearMarker=s.Substring(Math.Max(0,s.Length-160));}else console="";RefreshLog();});
+        Bind("Chat",OpenChat);Bind("Import",ImportConfig);Bind("Export",ExportConfig);
+        Bind("Original",()=>Process.Start(FileAt("bin/StrataLauncher.exe")));
+        Bind("Device",()=>Tool("bin/strata-device.exe",""));Bind("Parity",()=>Tool("bin/tests/run_tests.bat",""));
+        Bind("Unpack",()=>{if(File.Exists(FileAt("bin/amd_comgr.dll.zip")))Tool("bin/unpack_comgr.bat","");else Message("此后端已解包，运行库位于 bin 目录。");});
+        Bind("Large",()=>Tool("bin/enable_large_pages.bat","",null,code=>{if(code==0)MarkLargeGranted();privCacheAt=DateTime.MinValue;}));
+        Bind("Venv",()=>Tool(FileAt("runtime/python.exe"),"-X utf8 -m venv --without-pip --system-site-packages terminal/.venv",()=>SetValue("PythonExe",FileAt("terminal/.venv/Scripts/python.exe"))));
+        Bind("Bench",()=>{Directory.CreateDirectory(FileAt("bin/logs"));Tool(Python(),"-X utf8 -u bin/bench_ab.py --url "+endpoint+" --label strata-hybrid --log Kickskii.log --out bin/logs/bench_"+DateTime.Now.ToString("yyyyMMdd_HHmmss")+".json");});
+        Bind("Prepare",Prepare);
+        if(Get<TextBlock>("LargeState")!=null)Text("LargeState").Text=LargePageState()+"。修改权限后重新登录生效。";
+        InitTheme();
+        SetupControls();
+    }
+    string LargePageState(){
+        try{
+            var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"whoami.exe"),"/priv"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+            using(var p=Process.Start(info)){
+                var output=p.StandardOutput.ReadToEnd();p.WaitForExit();
+                if(p.ExitCode==0)return output.Contains("SeLockMemoryPrivilege")?"当前登录会话已获大页权限":"当前登录会话未获大页权限";
+            }
+        }catch(System.ComponentModel.Win32Exception){}
+        return "无法读取大页权限";
+    }
+    void ValidateAdvanced(){
+        IPAddress addr;string host=Value("Host");
+        if(host!="localhost"&&(!IPAddress.TryParse(host,out addr)||addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork))throw new Exception("监听地址应为 IPv4 地址或 localhost。");
+        foreach(var key in new[]{"R","DR","MinB","Pin","Keep","Prefill"})if(Value(key)!="auto")Number(key,key=="Prefill"?512:key=="Pin"||key=="Keep"?0:1,key=="Prefill"?16384:key=="MinB"?16:key=="R"||key=="DR"?8:64,true);
+        Number("Cache",0,16384,true);Number("Slots",1,128,true);Number("ImageTokens",1,65536,true);
+        if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");
+    }
+    string[] PresetValues(int mode){
+        if(mode==0)return flags.Select(k=>"自动").Concat(new[]{"auto","auto","auto"}).ToArray();
+        string opt=mode==1?"开启":"关闭";
+        return new[]{opt,opt,opt,"开启","开启","开启",opt,"开启",mode==1?"2":"1","4",mode==1?"2":"4"};
+    }
+    string[] Tunables(){return flags.Concat(new[]{"R","DR","MinB"}).ToArray();}
+    void Preset(int mode){var keys=Tunables();var vals=PresetValues(mode);for(int i=0;i<keys.Length;i++)SetValue(keys[i],vals[i]);if(mode!=0)SetValue("KV","nvfp4");UpdatePreset();}
+    void UpdatePreset(){var v=Tunables().Select(Value).ToArray();Text("Preset").Text=PresetValues(0).SequenceEqual(v)?"引擎默认":Value("KV")=="nvfp4"&&PresetValues(1).SequenceEqual(v)?"Fast":Value("KV")=="nvfp4"&&PresetValues(2).SequenceEqual(v)?"Strict":"Custom · 自定义";}
+    void AddPath(string key,string label){
+        var row=new DockPanel{Margin=new Thickness(0,0,0,8)};var b=new Button{Content="浏览…"};DockPanel.SetDock(b,Dock.Right);row.Children.Add(b);
+        row.Children.Add(new TextBlock{Width=120,Text=label,VerticalAlignment=VerticalAlignment.Center});
+        var box=new TextBox{Name=key};row.Children.Add(box);inputs[key]=box;defaults[key]="";Get<StackPanel>("Paths").Children.Add(row);
+        b.Click+=(s,e)=>Guard(()=>{bool folder=key=="Pack"||key=="MtpDir"||key=="Tokenizer";string chosen=folder?Folder():Browse(key=="PythonExe"||key=="Reader"?"exe":key=="Profile"?"bin":"gguf");if(chosen!=null)box.Text=chosen;});
+    }
+    string Folder(){using(var d=new Forms.FolderBrowserDialog{SelectedPath=root})return d.ShowDialog()==Forms.DialogResult.OK?d.SelectedPath:null;}
+    string Browse(string ext){var d=new Microsoft.Win32.OpenFileDialog{Filter=ext+"|*."+ext};return d.ShowDialog(w)==true?d.FileName:null;}
+    void UpdateModel(){
+        if(root==""||!inputs.ContainsKey("Native"))return;
+        string native=Value("Native");if(native==""||native.Equals(FileAt("dense40-gsq3xxs.gguf"),StringComparison.OrdinalIgnoreCase)){Identify(root);return;}
+        if(!File.Exists(native)){Text("Quant").Text="待确认";Text("ModelTitle").Text=modelName+"   /   待确认";Text("ModelFile").Text="Native   "+native;return;}
+        string folder=Path.GetDirectoryName(native);
+        string original=Path.Combine(folder??"","source.txt");
+        string file=native;
+        try{if(File.Exists(original)){string raw=File.ReadAllText(original).Trim();if(File.Exists(raw))file=raw;}}catch(IOException){}catch(UnauthorizedAccessException){}
+        string name=Regex.Replace(Path.GetFileNameWithoutExtension(file),@"(?i)^trunk40-|-\d+-of-\d+$","");
+        quant=name.StartsWith(modelName+"-",StringComparison.OrdinalIgnoreCase)?name.Substring(modelName.Length+1):name;
+        Text("Quant").Text=quant;Text("ModelTitle").Text=modelName+"   /   "+quant;
+        Text("Quant").ToolTip=Text("ModelTitle").ToolTip=native;Text("ModelFile").Text="Native   "+native;
+        if(server==null)Text("Summary").Text="引擎     Kickskii RDNA2\n模型     "+modelName;
+    }
+    string bundledModel;
+    void RestoreBundled(){
+        foreach(string k in paths)SetValue(k,"");
+        Box("Model").Text=bundledModel;
+        foreach(var k in new[]{"PleOn","MtpOn","DenseSame","Vision"})SetValue(k,defaults[k]);
+        Message("已恢复随包模型路径。");
+    }
+    static string Unique(System.Collections.Generic.IEnumerable<string> files){
+        var found=files.Take(2).ToArray();return found.Length==1?found[0]:null;
+    }
+    void Detect(string dir){
+        if(Path.GetFullPath(dir).Equals(Path.GetFullPath(root),StringComparison.OrdinalIgnoreCase)){
+            var rootFiles=Directory.GetFiles(dir,"*.gguf").Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(trunk|dense)")).OrderBy(p=>Path.GetFileName(p).StartsWith("dense40-",StringComparison.OrdinalIgnoreCase)?0:1).ToArray();
+            if(rootFiles.Length==0)throw new Exception("后端目录中没有已准备的模型文件。");
+            string rNative=rootFiles[0];
+            string rPack=Path.Combine(root,"pack");
+            SetValue("Native",rNative);SetValue("Pack",Directory.Exists(rPack)?rPack:"");SetValue("Tokenizer",Directory.Exists(Path.Combine(rPack,"tokenizer"))?Path.Combine(rPack,"tokenizer"):"");
+            SetValue("Profile",Directory.GetFiles(root,"*expert-profile*.bin").FirstOrDefault()??"");
+            SetValue("MtpDir",Unique(Directory.GetDirectories(root,"*mtp*"))??"");
+            SetValue("MtpOn",Value("MtpDir")==""?"关闭":"开启");
+            string rRaw=null,rOrigin=null;
+            string rSource=Path.Combine(root,"source.txt");
+            if(File.Exists(rSource)){try{rRaw=File.ReadAllText(rSource).Trim();}catch(IOException){}}
+            if(rRaw==null||!File.Exists(rRaw)){
+                rRaw=null;
+                string modelDir=Box("Model").Text.Trim().Trim('"');
+                if(modelDir!=""&&Directory.Exists(modelDir)){
+                    try{rRaw=FindRawShard(modelDir);}catch(Exception){rRaw=null;}
+                }
+            }
+            if(rRaw!=null)rOrigin=Path.GetDirectoryName(rRaw);
+            if(rOrigin==null&&Value("Ple")!=""&&File.Exists(Value("Ple")))rOrigin=Path.GetDirectoryName(Value("Ple"));
+            if(rOrigin==null&&Value("Projector")!=""&&File.Exists(Value("Projector")))rOrigin=Path.GetDirectoryName(Value("Projector"));
+            string rPle=null,rProjector=null;
+            if(rOrigin!=null){
+                if(rRaw!=null){
+                    string rStem=Regex.Replace(Path.GetFileNameWithoutExtension(rRaw),@"(?i)-00001-of-\d+$","");
+                    rPle=Unique(Directory.GetFiles(rOrigin,rStem+"-00002-of-*.gguf"));
+                }else{
+                    rPle=Unique(Directory.GetFiles(rOrigin,"*.gguf").Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(ngram|ple-)")));
+                }
+                rProjector=Unique(Directory.GetFiles(rOrigin,"mmproj*.gguf"));
+            }
+            if(rPle==null&&Value("Ple")!=""&&File.Exists(Value("Ple")))rPle=Value("Ple");
+            if(rProjector==null&&Value("Projector")!=""&&File.Exists(Value("Projector")))rProjector=Value("Projector");
+            SetValue("Ple",rPle??"");SetValue("PleOn",rPle==null?"关闭":"开启");
+            SetValue("Projector",rProjector??"");SetValue("Vision",rProjector==null?"关闭":"开启");
+            Message("已识别已准备的模型。");
+            return;
+        }
+        var candidates=Directory.GetFiles(dir,"*.gguf").Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(trunk|dense)")).ToArray();
+        if(candidates.Length==0)candidates=Directory.GetDirectories(dir).SelectMany(d=>Directory.GetFiles(d,"*.gguf")).Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(trunk|dense)")).ToArray();
+        if(candidates.Length>1)candidates=candidates.Where(p=>Path.GetFileName(p).StartsWith("dense40-",StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(candidates.Length>1)throw new Exception("存在多个模型，请选择单个量化目录或手动指定 Native。");
+        string native=Unique(candidates);
+        if(native==null)throw new Exception("未在此目录找到已准备的 trunk 或 dense GGUF。");
+        dir=Path.GetDirectoryName(native);
+        string pack=Path.Combine(dir,"pack");string source=Path.Combine(dir,"source.txt");
+        string raw=File.Exists(source)?File.ReadAllText(source).Trim():"";
+        string origin=File.Exists(raw)?Path.GetDirectoryName(raw):dir;
+        if(Value("Native")=="")bundledModel=Box("Model").Text;
+        SetValue("Native",native);SetValue("Pack",Directory.Exists(pack)?pack:"");SetValue("Tokenizer",Directory.Exists(Path.Combine(pack,"tokenizer"))?Path.Combine(pack,"tokenizer"):"");
+        SetValue("Profile",Directory.GetFiles(dir,"*expert-profile*.bin").FirstOrDefault()??"");
+        SetValue("MtpDir",Unique(Directory.GetDirectories(dir,"*mtp*"))??"");
+        SetValue("Projector",Unique(Directory.GetFiles(origin,"mmproj*.gguf"))??"");
+        var stem=Regex.Replace(Path.GetFileNameWithoutExtension(File.Exists(raw)?raw:native),@"(?i)^(trunk|dense)\d*-|-00001-of-\d+$","");
+        var ple=Unique(Directory.GetFiles(origin,"*.gguf").Where(p=>Path.GetFileName(p).StartsWith(stem+"-00002-of-",StringComparison.OrdinalIgnoreCase)));
+        if(ple==null)ple=Unique(Directory.GetFiles(origin,"*.gguf").Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(ngram|ple-)")));
+        SetValue("Ple",ple??"");SetValue("PleOn",ple==null?"关闭":"开启");SetValue("MtpOn",Value("MtpDir")==""?"关闭":"开启");SetValue("Vision",Value("Projector")==""?"关闭":"开启");
+        Message("已识别模型目录，请核对各分片与路径。");
+    }
+    static Settings ReadConfig(string file){
+        var data=Read<Obj>(file);
+        if(data.ContainsKey("KV"))return Read<Settings>(file);
+        if(data.ContainsKey("args")&&!data.ContainsKey("fields"))return ReadRun(data);
+        var fields=data.ContainsKey("fields")?data["fields"] as Obj:data;
+        if(fields==null||!fields.ContainsKey("kv"))throw new Exception("请选择 strata-hybrid 配置或原版 launcher_state.json。");
+        var result=new Settings();
+        string map="pack:Pack trunk:Native use_dense_same:DenseSame ple:Ple no_ple:PleOn ple_io:PleIo profile:Profile mtp:MtpDir enable_mtp:MtpOn spec:Spec spec_min_p:Threshold tokenizer:Tokenizer mmproj:Projector vision_exe:Reader enable_vision:Vision python:PythonExe kv:KV max_ctx:Context kv_res:Resident prefill:Prefill vram_res:Reserve conv_cache:Cache effort:Effort arena_pin:Pin ram_keep:Keep expdec_r:R expdec_dr:DR expdec_minb:MinB host:Host port:Port open_browser:Browser experimental:Experimental prefill_mmq:Mmq dense_i8:Dense proven_safe:Proven expdec:Expdec expdec_down:Down mtp_head_proxy:Proxy sh_stream_off:StreamOff deterministic:Deterministic";
+        foreach(var pair in map.Split(' ')){
+            var keys=pair.Split(':');object v;if(!fields.TryGetValue(keys[0],out v)||v==null)continue;
+            string value=v is bool?(((bool)v!=(keys[0]=="no_ple"))?"开启":"关闭"):Convert.ToString(v,System.Globalization.CultureInfo.InvariantCulture);
+            if(keys[0]=="effort"&&value=="off")value="none";
+            result[keys[1]]=value;
+        }
+        if(result.ContainsKey("Reader")&&result["Reader"].EndsWith("-hip.exe",StringComparison.OrdinalIgnoreCase)&&result.ContainsKey("Vision")&&result["Vision"]=="开启")result["Vision"]="HIP";
+        return result;
+    }
+    static Settings ReadRun(Obj data){
+        var result=new Settings();
+        var args=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(x=>Convert.ToString(x)).ToList();
+        foreach(var pair in "pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile mtp:MtpDir spec:Spec spec-min-p:Threshold kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots".Split(' ')){
+            var keys=pair.Split(':');int i=args.IndexOf("--"+keys[0]);if(i>=0)result[keys[1]]=args[i+1];
+        }
+        if(result.ContainsKey("Slots")&&result["Slots"]=="0")result.Remove("Slots");
+        result["DenseSame"]=args.Contains("--native-dense-gguf")?"开启":"关闭";
+        result["PleOn"]=args.Contains("--no-ple")?"关闭":"开启";
+        result["MtpOn"]=args.Contains("--mtp")?"开启":"关闭";
+        result["Deterministic"]=args.Contains("--deterministic")?"开启":"关闭";
+        result["Vision"]="关闭";
+        foreach(string name in new[]{"root","env","vision"}){
+            Obj src=name=="root"?data:data.ContainsKey(name)?data[name] as Obj:null;if(src==null)continue;
+            string map=name=="root"?"tokenizer:Tokenizer host:Host port:Port effort:Effort reasoning_effort:Effort reasoning_budget_tokens:Budget open_browser:Browser":name=="vision"?"mmproj:Projector exe:Reader threads:Threads max_tokens:ImageTokens":"EXPDEC_R:R EXPDEC_DR:DR EXPDEC_MINB:MinB RAM_KEEP_GIB:Keep ARENA_PIN_GIB:Pin GFX103X_EXPERIMENTAL:Experimental PREFILL_MMQ:Mmq DENSE_I8:Dense ROUTE_WIN:Proven EXPDEC:Expdec EXPDEC_DOWN:Down MTP_HEAD_PROXY:Proxy SH_STREAM:StreamOff";
+            if(name=="vision")result["Vision"]=src.ContainsKey("gpu")&&Equals(src["gpu"],true)?"HIP":"开启";
+            foreach(var pair in map.Split(' ')){
+                var keys=pair.Split(':');object val;if(!src.TryGetValue((name=="env"?"STRATA_":"")+keys[0],out val)||val==null)continue;
+                string value=Convert.ToString(val,System.Globalization.CultureInfo.InvariantCulture);
+                if(name=="env"&&flags.Contains(keys[1]))value=(value=="1")!=(keys[1]=="StreamOff")?"开启":"关闭";
+                if(keys[1]=="Browser")value=Equals(val,true)?"开启":"关闭";
+                if(keys[1]=="Effort"&&value=="off")value="none";
+                result[keys[1]]=value;
+            }
+        }
+        return result;
+    }
+    void ImportConfig(){
+        string file=Browse("json");if(file==null)return;
+        var cfg=ReadConfig(file);
+        Apply(cfg);if(cfg.ContainsKey("Model"))Box("Model").Text=cfg["Model"];SelectPage(0);Message("已载入配置，保存后生效。");
+    }
+    void ExportConfig(){
+        var d=new Microsoft.Win32.SaveFileDialog{Filter="管理器配置|*.json|Strata 引擎配置 (launch_fork.bat)|*.json",FileName="strata-hybrid.json"};
+        if(d.ShowDialog(w)!=true)return;
+        var cfg=inputs.Keys.ToDictionary(k=>k,k=>Value(k));cfg["Model"]=Box("Model").Text;
+        if(d.FilterIndex==1){Write(d.FileName,Json(cfg));Message("已导出配置。");return;}
+        ValidateAdvanced();string temp=Path.GetTempFileName();
+        try{
+            File.WriteAllText(temp,Json(cfg));
+            var info=new ProcessStartInfo(Python(),"-I -X utf8 launch.py --export \""+temp+"\" \""+d.FileName+"\""){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,StandardErrorEncoding=System.Text.Encoding.UTF8};
+            using(var p=Process.Start(info)){string err=p.StandardError.ReadToEnd();p.WaitForExit();if(p.ExitCode!=0)throw new Exception(err.Trim().Split('\n').Last());}
+            Message("已导出引擎配置。");
+        }finally{File.Delete(temp);}
+    }
+    void Prepare(){
+        string file=Browse("gguf");if(file==null)return;var dir=Folder();if(dir==null)return;
+        if(Directory.EnumerateFileSystemEntries(dir).Any())throw new Exception("请选择一个空的输出目录。");
+        Tool(Python(),"-X utf8 -u launch.py --prepare \""+file+"\" \""+dir+"\"",()=>{Detect(dir);SelectPage(3);});
+    }
+    Process utility;
+    IntPtr toolJob;
+    async void Tool(string file,string args,Action done=null,Action<int> after=null){
+        if(utility!=null){Message("已有工具运行中。");return;}
+        try{
+            string path=FileAt(file);if(!File.Exists(path))throw new FileNotFoundException(path);
+            bool bat=path.EndsWith(".bat");
+            var start=new ProcessStartInfo(bat?Environment.GetEnvironmentVariable("ComSpec"):path,bat?"/d /s /c \"\""+path+"\"\"":args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            start.EnvironmentVariables["PATH"]=FileAt("bin")+";"+FileAt("bin/rocm/bin")+";"+start.EnvironmentVariables["PATH"];
+            if(path.EndsWith("python.exe",StringComparison.OrdinalIgnoreCase))start.StandardOutputEncoding=start.StandardErrorEncoding=System.Text.Encoding.UTF8;
+            engineLog=false;Btn("SwitchLog").Content="查看引擎日志";SelectPage(2);Message("工具运行中…");
+            using(var proc=new Process{StartInfo=start}){
+                utility=proc;State();DataReceivedEventHandler handler=(s,e)=>{if(e.Data!=null)w.Dispatcher.BeginInvoke(new Action(()=>Append(e.Data)));};
+                proc.OutputDataReceived+=handler;proc.ErrorDataReceived+=handler;
+                toolJob=CreateJobObject(IntPtr.Zero,null);var limits=new byte[144];limits[17]=32;
+                if(toolJob==IntPtr.Zero||!SetInformationJobObject(toolJob,9,limits,limits.Length))throw new Exception("无法创建工具作业。");
+                proc.Start();if(!AssignProcessToJobObject(toolJob,proc.Handle)&&!proc.HasExited){proc.Kill();throw new Exception("无法管理工具进程。");}
+                proc.BeginOutputReadLine();proc.BeginErrorReadLine();
+                await System.Threading.Tasks.Task.Run(()=>proc.WaitForExit());
+                if(after!=null)after(proc.ExitCode);
+                if(proc.ExitCode!=0)throw new Exception("工具退出码 "+proc.ExitCode+"，请查看日志。");
+                Message("操作完成。");if(done!=null)done();
+            }
+        }catch(Exception e){Message(e.Message);}finally{if(toolJob!=IntPtr.Zero){CloseHandle(toolJob);toolJob=IntPtr.Zero;}utility=null;State();if(w.FindName("SetupState")!=null)RefreshSetupState();}
+    }
+}
