@@ -33,8 +33,10 @@ DEFAULT_SETTINGS = {
 
 def include(rel: Path) -> bool:
     parts = rel.parts
-    if any(p in ("__pycache__", "logs", "tests") for p in parts):
-        return parts[-1] == "tests" and len(parts) == 1 and False
+    if any(p in ("__pycache__", "logs", "tests", ".venv", ".git") for p in parts):
+        return False
+    if rel.name in ("launcher_state.json", ".gitignore"):
+        return False
     if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new"):
         return False
     return True
@@ -76,7 +78,7 @@ def main():
                 for name in files:
                     p = Path(root) / name
                     rel = p.relative_to(backend)
-                    if p.suffix.lower() in (".pyc", ".log", ".tmp", ".new"):
+                    if not include(rel):
                         continue
                     add(p, "backend/" + rel.as_posix())
     size = out.stat().st_size / 1024 / 1024
