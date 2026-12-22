@@ -65,6 +65,8 @@ partial class Manager {
         Toggle("Deterministic","确定性模式");
         group="Kernels";Field("R","EXPDEC R","auto");Field("DR","EXPDEC DR","auto");Field("MinB","EXPDEC MINB","auto");
         group="Memory";Field("Prefill","预填充块 · tokens","auto");Field("Cache","会话缓存 · MiB","0");Field("Slots","会话缓存槽位","4");
+        Field("PromptCache","输入检查点数量","6");Field("CacheEvery","检查点间隔 · tokens","4096");
+        Toggle("CacheTail","保留输入尾部检查点","开启");Toggle("CacheSpread","分散保留历史检查点","开启");
         Field("Pin","Arena Pin · GiB","auto");Field("Keep","RAM Keep · GiB","auto");Field("PleIo","PLE 读取方式","direct","direct","mmap","ram");
         Toggle("LargePages","大页优化（管理员）","开启");Toggle("PleOn","启用 PLE","开启");Toggle("MtpOn","启用 MTP","开启");Toggle("DenseSame","Native 同时用于 Dense","开启");
         Field("Host","监听地址","127.0.0.1");Toggle("Browser","就绪后打开聊天");Field("ImageTokens","视觉 token 上限","1024");
@@ -108,6 +110,7 @@ partial class Manager {
         if(host!="localhost"&&(!IPAddress.TryParse(host,out addr)||addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork))throw new Exception("监听地址应为 IPv4 地址或 localhost。");
         foreach(var key in new[]{"R","DR","MinB","Pin","Keep","Prefill"})if(Value(key)!="auto")Number(key,key=="Prefill"?512:key=="Pin"||key=="Keep"?0:1,key=="Prefill"?16384:key=="MinB"?16:key=="R"||key=="DR"?8:64,true);
         Number("Cache",0,16384,true);Number("Slots",1,128,true);Number("ImageTokens",1,65536,true);
+        Number("PromptCache",0,64,true);Number("CacheEvery",0,524288,true);
         if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");
     }
     string[] PresetValues(int mode){
@@ -129,7 +132,7 @@ partial class Manager {
     void UpdateModel(){
         if(root==""||!inputs.ContainsKey("Native"))return;
         string native=Value("Native");if(native==""||native.Equals(FileAt("dense40-gsq3xxs.gguf"),StringComparison.OrdinalIgnoreCase)){Identify(root);return;}
-        if(!File.Exists(native)){Text("Quant").Text="待确认";Text("ModelTitle").Text=modelName+"   /   待确认";Text("ModelFile").Text="Native   "+native;return;}
+        if(!File.Exists(native)){Text("Quant").Text=I18n.Translate("待确认");Text("ModelTitle").Text=modelName+"   /   "+Text("Quant").Text;Text("ModelFile").Text="Native   "+native;return;}
         string folder=Path.GetDirectoryName(native);
         string original=Path.Combine(folder??"","source.txt");
         string file=native;
@@ -231,7 +234,7 @@ partial class Manager {
     static Settings ReadRun(Obj data){
         var result=new Settings();
         var args=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(x=>Convert.ToString(x)).ToList();
-        foreach(var pair in "pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile mtp:MtpDir spec:Spec spec-min-p:Threshold kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots".Split(' ')){
+        foreach(var pair in "pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile mtp:MtpDir spec:Spec spec-min-p:Threshold kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots prompt-cache:PromptCache prompt-cache-every:CacheEvery".Split(' ')){
             var keys=pair.Split(':');int i=args.IndexOf("--"+keys[0]);if(i>=0)result[keys[1]]=args[i+1];
         }
         if(result.ContainsKey("Slots")&&result["Slots"]=="0")result.Remove("Slots");
@@ -239,6 +242,8 @@ partial class Manager {
         result["PleOn"]=args.Contains("--no-ple")?"关闭":"开启";
         result["MtpOn"]=args.Contains("--mtp")?"开启":"关闭";
         result["Deterministic"]=args.Contains("--deterministic")?"开启":"关闭";
+        result["CacheTail"]=args.Contains("--prompt-cache-tail")?"开启":"关闭";
+        result["CacheSpread"]=args.Contains("--prompt-cache-spread")?"开启":"关闭";
         result["Vision"]="关闭";
         foreach(string name in new[]{"root","env","vision"}){
             Obj src=name=="root"?data:data.ContainsKey(name)?data[name] as Obj:null;if(src==null)continue;
@@ -261,7 +266,7 @@ partial class Manager {
         Apply(cfg);if(cfg.ContainsKey("Model"))Box("Model").Text=cfg["Model"];SelectPage(0);Message("已载入配置，保存后生效。");
     }
     void ExportConfig(){
-        var d=new Microsoft.Win32.SaveFileDialog{Filter="管理器配置|*.json|Strata 引擎配置 (launch_fork.bat)|*.json",FileName="strata-hybrid.json"};
+        var d=new Microsoft.Win32.SaveFileDialog{Filter=I18n.Translate("管理器配置|*.json|Strata 引擎配置 (launch_fork.bat)|*.json"),FileName="strata-hybrid.json"};
         if(d.ShowDialog(w)!=true)return;
         var cfg=inputs.Keys.ToDictionary(k=>k,k=>Value(k));cfg["Model"]=Box("Model").Text;
         if(d.FilterIndex==1){Write(d.FileName,Json(cfg));Message("已导出配置。");return;}
@@ -269,6 +274,7 @@ partial class Manager {
         try{
             File.WriteAllText(temp,Json(cfg));
             var info=new ProcessStartInfo(Python(),"-I -X utf8 launch.py --export \""+temp+"\" \""+d.FileName+"\""){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,StandardErrorEncoding=System.Text.Encoding.UTF8};
+            info.EnvironmentVariables["STRATA_HYBRID_LANGUAGE"]=I18n.Language;
             using(var p=Process.Start(info)){string err=p.StandardError.ReadToEnd();p.WaitForExit();if(p.ExitCode!=0)throw new Exception(err.Trim().Split('\n').Last());}
             Message("已导出引擎配置。");
         }finally{File.Delete(temp);}
@@ -287,6 +293,7 @@ partial class Manager {
             bool bat=path.EndsWith(".bat");
             var start=new ProcessStartInfo(bat?Environment.GetEnvironmentVariable("ComSpec"):path,bat?"/d /s /c \"\""+path+"\"\"":args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             start.EnvironmentVariables["PATH"]=FileAt("bin")+";"+FileAt("bin/rocm/bin")+";"+start.EnvironmentVariables["PATH"];
+            start.EnvironmentVariables["STRATA_HYBRID_LANGUAGE"]=I18n.Language;
             if(path.EndsWith("python.exe",StringComparison.OrdinalIgnoreCase))start.StandardOutputEncoding=start.StandardErrorEncoding=System.Text.Encoding.UTF8;
             engineLog=false;Btn("SwitchLog").Content="查看引擎日志";SelectPage(2);Message("工具运行中…");
             using(var proc=new Process{StartInfo=start}){

@@ -45,14 +45,13 @@ partial class Manager {
                 var wait=ThreadPool.RegisterWaitForSingleObject(signal,(state,late)=>app.Dispatcher.BeginInvoke(new Action(m.Show)),null,-1,false);
                 app.Exit+=(s,e)=>{wait.Unregister(null);m.Stop();m.tray.Dispose();};
                 app.Run(m.w);
-            }catch(Exception ex){Report(ex);MessageBox.Show(ex.Message,"strata-hybrid");}
+            }catch(Exception ex){Report(ex);MessageBox.Show(I18n.Translate(ex.Message),"strata-hybrid");}
         }
     }
     readonly Window w=LoadWindow();
     readonly Forms.NotifyIcon tray=new Forms.NotifyIcon();
     readonly Dictionary<string,Control> inputs=new Dictionary<string,Control>();
     readonly Settings defaults=new Settings();
-    readonly Queue<double> rates=new Queue<double>();
     readonly DispatcherTimer timer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
     string root="",endpoint="",console="";
     int page,seconds;
@@ -71,6 +70,9 @@ partial class Manager {
     void SelectPage(int ix){
         page=ix;
         var pages=Get<Grid>("Pages");var tabs=Get<StackPanel>("Tabs");
+        bool monitor=ix==1;
+        Get<Border>("ServiceSidebar").Visibility=monitor?Visibility.Collapsed:Visibility.Visible;
+        pages.Margin=monitor?new Thickness(24,0,24,12):new Thickness(24,0,0,12);
         for(int i=0;i<pages.Children.Count;i++){
             pages.Children[i].Visibility=i==ix?Visibility.Visible:Visibility.Collapsed;
             var b=(Button)tabs.Children[i];b.Background=i==ix?(Brush)w.Resources["194642"]:Brushes.Transparent;
@@ -112,6 +114,7 @@ partial class Manager {
         Field("Vision","视觉","开启","开启","关闭","HIP");Field("Threads","视觉线程","6");Field("Port","服务端口","8179");
         Field("temperature","温度","1");Field("top_p","Top P","0.95");Field("top_k","Top K","20");Field("seed","随机种子","");
         AdvancedControls();
+        MonitorControls();
         Bind("Exit",Quit);Bind("Stop",Stop);Bind("Start",()=>Launch(false));Bind("Check",()=>Launch(true));
         Bind("Save",()=>Save(true));Bind("Reset",()=>{Apply(defaults);Message("已恢复参数，点击保存后生效。");});
         Bind("Open",()=>Process.Start("explorer.exe","\""+root+"\""));
@@ -124,6 +127,7 @@ partial class Manager {
         var found=Find(home)??(File.Exists(location)?Find(File.ReadAllText(location)):null);
         if(found!=null)Guard(()=>Load(found));else Message("请选择带有 launch.py 和 bin 文件夹的 Kickskii 后端目录。");
         State();timer.Tick+=(s,e)=>Tick();timer.Start();
+        InitLanguage();
     }
     void Field(string id,string title,string value,params string[] choices){
         var stack=new StackPanel{Margin=new Thickness(0,0,9,13)};
@@ -147,7 +151,7 @@ partial class Manager {
     }
     string FileAt(string file){return Path.Combine(root,file);}
     void Pick(bool backend){
-        using(var dlg=new Forms.FolderBrowserDialog{ShowNewFolderButton=false,Description=backend?"选择 Kickskii 后端目录":"选择含当前后端所需 GGUF 分片的目录",SelectedPath=backend?root:Box("Model").Text}){
+        using(var dlg=new Forms.FolderBrowserDialog{ShowNewFolderButton=false,Description=I18n.Translate(backend?"选择 Kickskii 后端目录":"选择含当前后端所需 GGUF 分片的目录"),SelectedPath=backend?root:Box("Model").Text}){
             if(dlg.ShowDialog()!=Forms.DialogResult.OK)return;
             if(!backend){Box("Model").Text=dlg.SelectedPath;return;}
             var p=Find(dlg.SelectedPath);if(p==null)throw new Exception("目录不完整，请选择含 launch.py、bin 和 runtime 的后端目录。");
@@ -166,17 +170,17 @@ partial class Manager {
                 ??files.Keys.FirstOrDefault(k=>k.EndsWith(".gguf",StringComparison.OrdinalIgnoreCase)&&!k.StartsWith("mmproj",StringComparison.OrdinalIgnoreCase));
         }
         if(file==null){
-            quant="待准备";
-            Text("ModelTitle").Text=modelName+"   /   待准备";Text("ModelTitle").ToolTip="";
+            quant=I18n.Translate("待准备");
+            Text("ModelTitle").Text=modelName+"   /   "+quant;Text("ModelTitle").ToolTip="";
             Text("Quant").Text=quant;Text("Quant").ToolTip="";
-            Text("ModelFile").Text="尚未准备模型：请在「启动配置」选择模型目录，再到「工具」页点击「一键配置」。";
+            Text("ModelFile").Text=I18n.Translate("尚未准备模型：请在「启动配置」选择模型目录，再到「工具」页点击「一键配置」。");
             return;
         }
         string stem=System.Text.RegularExpressions.Regex.Replace(Path.GetFileNameWithoutExtension(file),@"(?i)-\d+-of-\d+$","");
         quant=stem.StartsWith(modelName+"-",StringComparison.OrdinalIgnoreCase)?stem.Substring(modelName.Length+1):stem;
         Text("ModelTitle").Text=modelName+"   /   "+quant;
         Text("ModelTitle").ToolTip=file;
-        Text("ModelFile").Text="主分片   "+file;
+        Text("ModelFile").Text=I18n.Translate("主分片   ")+file;
         Text("Quant").Text=quant;
         Text("Quant").ToolTip=file;
     }
@@ -222,6 +226,7 @@ partial class Manager {
         endpoint=Endpoint();
         var info=new ProcessStartInfo(Python(),"-I -X utf8 -u launch.py"+(check?" --check":"")){
             WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardError=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        info.EnvironmentVariables["STRATA_HYBRID_LANGUAGE"]=I18n.Language;
         var proc=new Process{StartInfo=info};
         DataReceivedEventHandler log=(s,e)=>{if(e.Data!=null)w.Dispatcher.BeginInvoke(new Action(()=>{if(server==proc)Append(e.Data);}));};
         proc.OutputDataReceived+=log;proc.ErrorDataReceived+=log;
@@ -232,7 +237,7 @@ partial class Manager {
             proc.Start();if(!AssignProcessToJobObject(job,proc.Handle)){proc.Kill();throw new Exception("无法管理后端进程。");}
             server=proc;proc.BeginOutputReadLine();proc.BeginErrorReadLine();
         }catch{Stop();throw;}
-        rates.Clear();Get<System.Windows.Shapes.Polyline>("Graph").Points.Clear();Box("History").Clear();Text("Live").Text="";
+        ClearMonitor();
         State();Message(check?"正在校验文件及端口…":"正在加载模型，详细进度见后台日志。");
     }
     void Append(string s){
@@ -245,6 +250,7 @@ partial class Manager {
         if(job!=IntPtr.Zero){TerminateJobObject(job,0);CloseHandle(job);job=IntPtr.Zero;}
         if(server!=null){server.WaitForExit(2500);server.Dispose();server=null;}
         connected=false;checking=false;State();Message("服务已停止。");
+        if(w.FindName("MonitorState")!=null)Text("MonitorState").Text="服务已停止；保留上次采样，非实时数据。";
     }
     void State(){
         bool off=server==null;
@@ -289,7 +295,7 @@ partial class Manager {
             var m=await Task.Run(()=>Http(url+"/metrics"));if(server!=proc)return;
             if(!connected){connected=true;State();Message("服务已就绪。"+(Value("Port")=="8179"?"可在 OpenCode 选择 strata-kickskii/qwen4-35b-a3b。":"请同步更新客户端端口。"));if(Value("Browser")=="开启")OpenChat();}
             Render(m);
-        }catch(Exception e){if(server==proc)Message("监控读取失败，正在重试。"+e.Message);}finally{polling=false;}
+        }catch(Exception e){if(server==proc){Message("监控读取失败，正在重试。"+e.Message);Text("MonitorState").Text="监控连接中断；当前显示上次采样，非实时数据。";}}finally{polling=false;}
     }
     static string V(Obj o,string key){return o.ContainsKey(key)&&o[key]!=null?o[key].ToString():"—";}
     static double D(Obj o,string key){double x;return double.TryParse(V(o,key),out x)?x:0;}
@@ -301,20 +307,5 @@ partial class Manager {
             if(memoryCounters==null)memoryCounters=new PerformanceCounterCategory(group).GetInstanceNames().Select(n=>new PerformanceCounter(group,"Dedicated Usage",n)).ToArray();
             return memoryCounters.Max(c=>(double)c.RawValue);
         }catch{return 0;}
-    }
-    void Render(Obj m){
-        var live=(Obj)m["live"];var hw=(Obj)m["hardware"];var requests=((System.Collections.IEnumerable)m["requests"]).Cast<Obj>().ToArray();
-        if(D(hw,"gpu_mem_used")==0)hw["gpu_mem_used"]=VideoMemory();
-        var last=requests.FirstOrDefault()??new Obj();string state=V(live,"state");bool active=state=="generating";
-        Text("Phase").Text=active?"生成中  ·  "+V(live,"generated")+" tokens":state=="reading"?"预填充  ·  "+V(live,"prompt_read")+" / "+V(live,"prompt_total"):state=="idle"?"空闲，等待请求":"模型已卸载";
-        Text("RateLabel").Text=active?"实时生成 · tok/s":"上次生成均速 · tok/s";
-        Text("Rate").Text=active?V(live,"tok_s"):V(last,"decode_tok_s");
-        Text("Summary").Text="本轮均速    "+V(live,"tok_s_mean")+"\n排队请求    "+V(live,"queued")+"\n常驻 KV     "+Value("Resident")+"\n上下文        "+Value("Context")+"\n显存占用    "+Mem(hw,"gpu_mem_used")+"\n内存占用    "+Mem(hw,"ram_used")+"\n服务 PID    "+server.Id;
-        rates.Enqueue(D(live,"tok_s"));if(rates.Count>60)rates.Dequeue();var points=new PointCollection();int i=60-rates.Count;
-        double peak=Math.Max(1,rates.Max());foreach(double x in rates)points.Add(new Point(i++*10,137-x*130/peak));Get<System.Windows.Shapes.Polyline>("Graph").Points=points;
-        Text("Live").Text="峰值  "+rates.Max()+" tok/s      实时预填充  "+V(live,"prefill_tok_s_mean")+" tok/s      本轮耗时  "+V(live,"elapsed_s")+" s\nCPU  "+V(hw,"cpu")+"%      最近记录  "+V(m,"requests_kept")+" 次";
-        var sb=new StringBuilder("输入      输出      预填充    生成      接受率    耗时(s)\r\n");
-        foreach(var r in requests)sb.AppendFormat("{0,-10}{1,-10}{2,-10}{3,-10}{4,-10}{5}\r\n",V(r,"prompt_total"),V(r,"output_tokens"),D(r,"prompt_ms")>0?(1000*D(r,"prompt_read")/D(r,"prompt_ms")).ToString("0.0"):"-",V(r,"decode_tok_s"),D(r,"drafts_offered")>0?(D(r,"drafts_accepted")/D(r,"drafts_offered")).ToString("P1"):"-",V(r,"duration_s"));
-        Box("History").Text=sb.ToString();
     }
 }

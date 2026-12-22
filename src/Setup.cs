@@ -150,6 +150,7 @@ partial class Manager {
         bool bat=path.EndsWith(".bat",StringComparison.OrdinalIgnoreCase);
         var start=new ProcessStartInfo(bat?Environment.GetEnvironmentVariable("ComSpec"):path,bat?"/d /s /c \"\""+path+"\"\"":args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         start.EnvironmentVariables["PATH"]=FileAt("bin")+";"+FileAt("bin/rocm/bin")+";"+start.EnvironmentVariables["PATH"];
+        start.EnvironmentVariables["STRATA_HYBRID_LANGUAGE"]=I18n.Language;
         if(path.EndsWith("python.exe",StringComparison.OrdinalIgnoreCase))start.StandardOutputEncoding=start.StandardErrorEncoding=Encoding.UTF8;
         using(var proc=new Process{StartInfo=start}){
             utility=proc;State();

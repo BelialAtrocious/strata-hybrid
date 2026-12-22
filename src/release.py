@@ -7,7 +7,7 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import json, os, sys, zipfile
 
-VERSION = "1.2.0"
+VERSION = "1.3.1"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj.parent / "dist"
@@ -23,6 +23,7 @@ DEFAULT_SETTINGS = {
     "Expdec": "自动", "Down": "自动", "Proxy": "自动", "StreamOff": "自动",
     "Deterministic": "关闭", "R": "auto", "DR": "auto", "MinB": "auto",
     "Prefill": "auto", "Cache": "0", "Slots": "4", "Pin": "auto", "Keep": "auto",
+    "PromptCache": "6", "CacheEvery": "4096", "CacheTail": "开启", "CacheSpread": "开启",
     "PleIo": "direct", "LargePages": "开启", "PleOn": "开启", "MtpOn": "开启",
     "DenseSame": "开启", "Host": "127.0.0.1", "Browser": "关闭", "ImageTokens": "1024",
     "Pack": "", "Native": "", "Ple": "", "Profile": "", "MtpDir": "", "Tokenizer": "",
@@ -56,9 +57,14 @@ def main():
             z.write(path, arc)
             count += 1
         add(exe, "strata-hybrid.exe")
-        for doc in ("使用说明.md", "LICENSE", "THIRD-PARTY.md"):
+        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LICENSE", "THIRD-PARTY.md"):
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
+        for p in src.iterdir():
+            if p.is_file():add(p, "src/" + p.name)
+        for p in (proj / "tests").iterdir():
+            if p.is_file() and p.suffix in (".py", ".cs", ".ps1"):
+                add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
         for item in ("bin", "runtime", "terminal", "Kickskii.json", "LICENSE", "launch.py", "expert-profile-40x256.bin"):
             path = backend / item

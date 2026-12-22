@@ -1,0 +1,74 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+PROJECT = Path(__file__).resolve().parents[1]
+cwd = Path.cwd()
+spec = importlib.util.spec_from_file_location('hybrid_launch', PROJECT / 'src/launch.py')
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+os.chdir(cwd)
+
+
+class CacheSettingsTests(unittest.TestCase):
+    def test_legacy_config_enables_checkpoints_not_parking(self):
+        args = launch.cache_arguments({'Cache': '0', 'Slots': '4'})
+        self.assertEqual(args[:4], ['--prompt-cache', '6', '--prompt-cache-every', '4096'])
+        self.assertIn('--prompt-cache-tail', args)
+        self.assertIn('--prompt-cache-spread', args)
+        self.assertEqual(args[4:8], ['--conversation-cache-mib', '0', '--conversation-cache-slots', '0'])
+
+    def test_disable(self):
+        args = launch.cache_arguments({'PromptCache': '0'})
+        self.assertEqual(args[1], '0')
+        self.assertNotIn('--prompt-cache-tail', args)
+        self.assertNotIn('--prompt-cache-spread', args)
+
+    def test_zero_interval_disables_tail(self):
+        args = launch.cache_arguments({'CacheEvery': '0'})
+        self.assertNotIn('--prompt-cache-tail', args)
+
+    def test_optional_parking(self):
+        args = launch.cache_arguments({'Cache': '2048', 'Slots': '2'})
+        self.assertEqual(args[4:8], ['--conversation-cache-mib', '2048', '--conversation-cache-slots', '2'])
+
+    def test_toggle_values_remain_canonical(self):
+        args = launch.cache_arguments({'CacheTail': '关闭', 'CacheSpread': '关闭'})
+        self.assertNotIn('--prompt-cache-tail', args)
+        self.assertNotIn('--prompt-cache-spread', args)
+
+    def test_invalid_values(self):
+        for key, values in {'PromptCache': ['-1', '65', True, '1.5'],
+                            'CacheEvery': ['-1', '524289'],
+                            'Cache': ['-1', '16385'], 'Slots': ['0', '129']}.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    launch.cache_arguments({key: value})
+
+    def test_translation_does_not_change_arguments(self):
+        with patch.dict(os.environ, STRATA_HYBRID_LANGUAGE='en'):
+            english = launch.cache_arguments({})
+        with patch.dict(os.environ, STRATA_HYBRID_LANGUAGE='zh-CN'):
+            self.assertEqual(english, launch.cache_arguments({}))
+
+    def test_error_language(self):
+        with patch.dict(os.environ, STRATA_HYBRID_LANGUAGE='en'):
+            with self.assertRaisesRegex(ValueError, 'Invalid cache setting: PromptCache'):
+                launch.cache_arguments({'PromptCache': 'invalid'})
+
+    def test_deployed_launcher_matches_source(self):
+        self.assertEqual((PROJECT / 'src/launch.py').read_bytes(), (PROJECT / 'backend/launch.py').read_bytes())
+
+    def test_user_configuration_is_not_migrated_in_place(self):
+        # The shipped launcher supplies missing defaults without rewriting manager.json.
+        config = json.loads((PROJECT / 'backend/manager.json').read_text('utf-8-sig'))
+        before = dict(config)
+        launch.cache_arguments(config)
+        self.assertEqual(config, before)
+
+
+if __name__ == '__main__':
+    unittest.main()

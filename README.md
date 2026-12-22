@@ -1,5 +1,9 @@
 # strata-hybrid
 
+[English guide](./USER-GUIDE.md) | [中文说明](./使用说明.md)
+
+**1.3.1 更新：** 参考 KVMem 重做监控：9 个指标卡片、4 条实时曲线、系统/引擎详情、缓存和累计统计、TTFT 请求明细。保留 1.3.0 的中英文自动选择与手动切换、原生输入前缀复用，以及现有 RDNA2 引擎和 NVFP4。完整 KVMem 移植范围见 [缓存说明](./CACHE-PORTING.md)。
+
 面向 AMD RDNA2（RX 6800 / 6800 XT / 6700 XT / 6600 等）的 [Strata](https://github.com/Kickskii/Strata-gfx1031-fork) 独立 Windows 桌面管理器。参考 KVMem Manager 的托盘与监控交互，使用 WPF 单文件 EXE，支持深浅色与跟随系统主题。
 
 ## 三步使用
@@ -24,6 +28,8 @@
 - 配置导入导出（管理器 JSON、原版 `launcher_state.json`、引擎 `run.json`）。
 - 模型自动识别、准备 GGUF、设备检测、一致性测试、基准测试、大页工具。
 - 主题：跟随系统 / 浅色 / 深色，自动记忆。
+- 语言：首次读取 Windows 界面语言；中文系统显示中文，其他系统显示英文。顶部可切换自动 / 简体中文 / English，立即生效并记忆，不改变模型路径和配置值。
+- 输入检查点：默认 6 个、间隔 4096 tokens，启用尾部及分散保留；会话 RAM 缓存单独控制，默认仍为 0。最近请求显示引擎实际上报的复用量。
 - 精确显示社区量化标识，例如 `GSQ-RCO-IQ3_XXS`。
 
 ## 许可与上游
@@ -58,7 +64,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\src\release.ps1
 | `strata-hybrid/src/Manager.cs` | WPF 入口、表单、状态、托盘、进程树管理 |
 | `strata-hybrid/src/Advanced.cs` | 主题、预设、路径、配置导入导出、工具 |
 | `strata-hybrid/src/Setup.cs` | 一键配置流程与状态检查 |
+| `strata-hybrid/src/Localization.cs` | 语言检测、切换、显示层翻译；保留原始参数值 |
+| `strata-hybrid/src/Monitor.cs` | 监控指标、60 点趋势图、资源与缓存统计、空值处理 |
+| `strata-hybrid/src/English.json` | 英文翻译表 |
 | `strata-hybrid/src/launch.py` | 后端启动、参数映射、模型准备 |
 | `strata-hybrid/src/build.ps1` | 编译管理器 |
 | `strata-hybrid/src/release.py` | 组装发布压缩包 |
 | `strata-hybrid/使用说明.md` | 中文详细说明 |
+| `strata-hybrid/USER-GUIDE.md` | English user guide |
+| `strata-hybrid/CACHE-PORTING.md` | 原生缓存与完整 KVMem 移植的边界 |
+
+## 测试
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
+```
+
+原生缓存集成测试会临时加载本地模型、使用独立端口并占用 GPU / RAM；完成后停止测试服务，不修改现有管理器配置：
+
+```powershell
+.\backend\runtime\python.exe .\tests\run_integration.py --output "$env:LOCALAPPDATA\Temp\opencode\strata-cache-test"
+```
