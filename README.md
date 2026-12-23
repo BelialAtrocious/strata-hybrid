@@ -1,5 +1,7 @@
 # strata-hybrid
 
+> **1.4.0 预发布版：新增实验性 LoRA 支持。** 启动配置页可选择 PEFT / GGUF 适配器并调整强度；默认关闭。采用独立缓存的加载前合并，不是运行时热加载，存在重新量化误差和显存开销。使用与限制见 [LORA.md](./LORA.md)，实测摘要见 [LORA-VALIDATION.md](./LORA-VALIDATION.md)。稳定版仍可使用 v1.3.1。
+
 [English guide](./USER-GUIDE.md) | [中文说明](./使用说明.md)
 
 **1.3.1 更新：** 参考 KVMem 重做监控：9 个指标卡片、4 条实时曲线、系统/引擎详情、缓存和累计统计、TTFT 请求明细。保留 1.3.0 的中英文自动选择与手动切换、原生输入前缀复用，以及现有 RDNA2 引擎和 NVFP4。完整 KVMem 移植范围见 [缓存说明](./CACHE-PORTING.md)。
@@ -49,7 +51,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 ```
 
-`build.ps1` 同步 `launch.py` 并编译 `strata-hybrid.exe`。
+`build.ps1` 同步 `launch.py`、`lora_support.py` 并编译 `strata-hybrid.exe`。从源码仓库构建前，需从 Release 解压后端运行时到项目的 `backend/`；源码仓库不包含它。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 

@@ -18,6 +18,17 @@ def language():
 
 def message(zh,en):return zh if language()=='zh-CN' else en
 
+def lora_paths(settings,native,pack,create):
+    # Disabled legacy configurations do not import numpy, inspect adapters or create caches.
+    if settings.get('LoraOn','关闭')!='开启':return pack,native,None
+    if settings.get('DenseSame','开启')!='开启':
+        raise ValueError(message('LoRA 需要启用 Native 同时用于 Dense','LoRA requires Use Native for Dense too'))
+    adapter=settings.get('LoraPath','').strip()
+    if not adapter:raise ValueError(message('请选择 LoRA 文件或 PEFT 目录','Select a LoRA file or PEFT folder'))
+    sys.path.insert(0,str(root))
+    from lora_support import prepare_adapter
+    return prepare_adapter(root,native,pack,adapter,settings.get('LoraScale','1'),create=create)
+
 def cache_arguments(settings):
     """Native, exact-prefix reuse. This is not KVMem paging or sparse recall.
 
@@ -87,10 +98,16 @@ def prepare(settings,export=None):
     tok=path('Tokenizer',pack/'tokenizer');require(tok/'tokenizer.json');cfg['tokenizer']=str(tok)
     args=cfg['args']=[]
     def add(flag,*values):args.extend(['--'+flag,*map(str,values)])
+    source_pack=pack
+    pack,dense,lora=lora_paths(settings,native,pack,create='--check' not in sys.argv)
+    if lora:
+        print('LoRA: '+json.dumps({k:v for k,v in lora.items() if k!='targets'},ensure_ascii=False),flush=True)
+        cfg['strata_hybrid_lora']={'path':settings['LoraPath'],'scale':settings.get('LoraScale','1'),
+            'source_pack':str(source_pack),'source_native':str(native),'source_tokenizer':str(tok)}
     if pack.is_dir() or settings.get('Pack'):
         require(pack/'index.txt');require(pack/'dense.bin');add('pack',pack)
     add('native',native)
-    if enabled('DenseSame','开启'):add('native-dense-gguf',native)
+    if enabled('DenseSame','开启'):add('native-dense-gguf',dense)
     if enabled('PleOn','开启'):
         if settings.get('Ple'):ple=Path(settings['Ple'])
         elif files:ple=model/next((k for k in files if '00002-of' in k),'')
@@ -168,5 +185,12 @@ def update_index(files,model):
 
 if __name__=='__main__':
     if '--prepare' in sys.argv:convert(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif '--lora-inspect' in sys.argv:
+        settings=json.loads(load(sys.argv[2]))
+        # Force validation for the Inspect button, without changing the saved enable/disable setting.
+        settings['LoraOn']='开启'
+        native=Path(settings.get('Native') or root/'dense40-gsq3xxs.gguf').resolve()
+        pack=Path(settings.get('Pack') or native.parent/'pack').resolve()
+        print(json.dumps(lora_paths(settings,native,pack,False)[2],ensure_ascii=False,indent=2),flush=True)
     elif '--export' in sys.argv:prepare(json.loads(load(sys.argv[2])),sys.argv[3])
     else:prepare(json.loads(load('manager.json')))

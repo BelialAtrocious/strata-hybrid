@@ -21,3 +21,12 @@ __pycache__/
 /tests/*.pyc
 /tests/*.exe
 /tests/monitor-sample.json
+
+# Local LoRA development data (never publish checkpoints or machine-local records)
+/adapters/
+/verification/
+/backup-before-*/
+/LORA-VALIDATION.json
+/tests/lora-*.json
+*.safetensors
+*.gguf

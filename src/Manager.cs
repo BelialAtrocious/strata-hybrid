@@ -255,7 +255,7 @@ partial class Manager {
     void State(){
         bool off=server==null;
         Text("Status").Text=off?"●  已停止":checking?"●  检查中":connected?"●  就绪":"●  加载中";
-        Get<StackPanel>("Locked").IsEnabled=Btn("Reset").IsEnabled=off;
+        Get<StackPanel>("Locked").IsEnabled=Btn("Reset").IsEnabled=off&&utility==null;
         Get<StackPanel>("AdvancedPanel").IsEnabled=off;
         Btn("Chat").IsEnabled=Btn("Bench").IsEnabled=connected;
         if(w.FindName("Setup")!=null){Btn("Setup").IsEnabled=off&&root!=""&&utility==null;Btn("Recheck").IsEnabled=off&&root!=""&&utility==null;}
@@ -263,6 +263,7 @@ partial class Manager {
         Btn("BackendPick").IsEnabled=off&&utility==null;
         foreach(string key in new[]{"Device","Large","Venv","Prepare","Parity","Unpack","Original","Import"})Btn(key).IsEnabled=off&&root!=""&&utility==null;
         Btn("Open").IsEnabled=root!="";Btn("Save").IsEnabled=root!=""&&(off||connected);
+        Btn("LoraInspect").IsEnabled=off&&utility==null&&root!="";
         Get<ProgressBar>("Progress").IsIndeterminate=!off&&!connected;
         Get<ProgressBar>("Progress").Value=connected?100:0;
         Text("Phase").Text=off?"等待启动":connected?"已就绪":checking?"正在检查…":"加载模型中…";

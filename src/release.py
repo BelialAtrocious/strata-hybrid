@@ -7,7 +7,7 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import json, os, sys, zipfile
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj.parent / "dist"
@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "DenseSame": "开启", "Host": "127.0.0.1", "Browser": "关闭", "ImageTokens": "1024",
     "Pack": "", "Native": "", "Ple": "", "Profile": "", "MtpDir": "", "Tokenizer": "",
     "Projector": "", "Reader": "", "PythonExe": "",
+    "LoraOn": "关闭", "LoraPath": "", "LoraScale": "1",
 }
 
 
@@ -45,7 +46,7 @@ def include(rel: Path) -> bool:
 def main():
     if not exe.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
-    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py"):
+    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py"):
         if not (backend / need).is_file():
             sys.exit(f"backend incomplete: missing {need}")
     dist.mkdir(exist_ok=True)
@@ -59,16 +60,17 @@ def main():
             z.write(path, arc)
             count += 1
         add(exe, "strata-hybrid.exe")
-        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LICENSE", "THIRD-PARTY.md"):
+        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "LICENSE", "THIRD-PARTY.md"):
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
+        add(proj / "licenses/llama.cpp-MIT.txt", "licenses/llama.cpp-MIT.txt")
         for p in src.iterdir():
             if p.is_file():add(p, "src/" + p.name)
         for p in (proj / "tests").iterdir():
             if p.is_file() and p.suffix in (".py", ".cs", ".ps1"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
-        for item in ("bin", "runtime", "terminal", "Kickskii.json", "LICENSE", "launch.py", "expert-profile-40x256.bin"):
+        for item in ("bin", "runtime", "terminal", "Kickskii.json", "LICENSE", "launch.py", "lora_support.py", "expert-profile-40x256.bin"):
             path = backend / item
             if path.is_file():
                 add(path, "backend/" + item)

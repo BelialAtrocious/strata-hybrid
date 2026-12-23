@@ -1,4 +1,8 @@
-# strata-hybrid 1.3.1
+# strata-hybrid 1.4.0 Preview
+
+## Experimental LoRA support
+
+The Launch page now has a **LoRA adapter** card: choose a PEFT folder, `adapter_model.safetensors` or a LoRA GGUF; inspect it, enable it and start the service. Scale 1 uses the training scale; scale 0 uses the untouched base. Stop/restart when changing it. Off by default. This is an approximate load-time merge onto the quantized base, with Q8_0 re-quantization, extra VRAM and disk use; it is not runtime hot-swapping. See [LORA.md](./LORA.md) for supported targets, limitations, examples and rollback, and [LORA-VALIDATION.md](./LORA-VALIDATION.md) for validation. This is a prerelease; v1.3.1 remains available as the stable release. Adapter weights and prepared caches are not bundled.
 
 [简体中文](./使用说明.md)
 
@@ -87,4 +91,4 @@ To generate a redistributable archive without weights or machine-local settings:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\release.ps1
 ```
 
-Output: `../dist/strata-hybrid-1.3.1.zip`. The manager uses the MIT license; bundled engines and runtimes retain their own licenses. See `LICENSE` and `THIRD-PARTY.md`.
+Output: `../dist/strata-hybrid-1.4.0.zip`. The manager uses the MIT license; bundled engines and runtimes retain their own licenses. See `LICENSE` and `THIRD-PARTY.md`.

@@ -25,6 +25,8 @@ partial class Manager {
         var app=new Application();var m=new Manager();
         try{
             var values=m.inputs.Keys.ToDictionary(k=>k,k=>m.Value(k));
+            Assert(m.Value("LoraOn")=="关闭","Legacy configs must not enable LoRA");
+            m.SetValue("LoraPath",@"C:\中文模型\测试 LoRA.gguf");m.SetValue("LoraScale","-0.5");
             string model=m.Box("Model").Text;
             m.SetValue("Vision","关闭");m.SetValue("CacheTail","开启");
             m.Box("Logs").Text="原始日志 C:\\中文模型\\开启.gguf";
@@ -34,11 +36,16 @@ partial class Manager {
                 Assert(m.Box("Model").Text==model,"Model path changed");
                 Assert(m.Box("Logs").Text=="原始日志 C:\\中文模型\\开启.gguf","Raw logs changed");
                 Assert((string)m.Btn("Start").Content==(language=="en"?"Start service":"启动服务"),"Static label did not switch");
+                Assert((string)m.Btn("LoraInspect").Content==(language=="en"?"Inspect LoRA":"检查 LoRA"),"LoRA button translation");
+                Assert(m.Value("LoraPath")==@"C:\中文模型\测试 LoRA.gguf"&&m.Value("LoraScale")=="-0.5","LoRA path/scale changed during translation");
                 m.Message("配置已保存。");
                 Assert(m.Text("Message").Text==(language=="en"?"Config saved.":"配置已保存。"),"Dynamic status did not translate");
             }
             Assert(I18n.Translate("模型目录不存在：C:\\中文模型\\开启.gguf")=="Model folder does not exist: C:\\中文模型\\开启.gguf","Diagnostic path was translated");
             m.Apply(values);
+            var imported=ReadRun(new Obj{{"args",new object[]{"--pack","cached-pack","--native","base.gguf","--native-dense-gguf","cached-dense.gguf"}},
+                {"strata_hybrid_lora",new Obj{{"path","adapter.gguf"},{"scale","-0.5"},{"source_pack","original-pack"},{"source_native","original-base.gguf"},{"source_tokenizer","original-tokenizer"}}}});
+            Assert(imported["Pack"]=="original-pack"&&imported["Native"]=="original-base.gguf"&&imported["Tokenizer"]=="original-tokenizer"&&imported["LoraScale"]=="-0.5"&&imported["LoraOn"]=="开启","Engine-config import must restore sources, not double-merge cached weights");
             foreach(var p in values)Assert(m.Value(p.Key)==p.Value,"Unsaved setting changed: "+p.Key);
             m.TestMonitor();
             m.SelectPage(1);
@@ -64,6 +71,8 @@ partial class Manager {
                 CaptureMonitor(m,screenshot);
                 m.Get<ScrollViewer>("MonitorScroll").ScrollToBottom();m.w.UpdateLayout();CaptureMonitor(m,screenshot+".details.png");
                 I18n.Language="zh-CN";m.RefreshLanguage();m.SetTheme(false);m.Get<ScrollViewer>("MonitorScroll").ScrollToTop();m.w.UpdateLayout();CaptureMonitor(m,screenshot+".zh-CN.png");
+                m.SelectPage(0);I18n.Language="en";m.RefreshLanguage();((ScrollViewer)m.Get<Grid>("Pages").Children[0]).ScrollToVerticalOffset(320);m.w.UpdateLayout();CaptureMonitor(m,screenshot+".lora-en.png");
+                I18n.Language="zh-CN";m.RefreshLanguage();m.w.UpdateLayout();CaptureMonitor(m,screenshot+".lora-zh.png");
             }
         }finally{m.timer.Stop();m.tray.Dispose();m.quitting=true;m.w.Close();app.Shutdown();}
     }

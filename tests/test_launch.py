@@ -14,6 +14,15 @@ os.chdir(cwd)
 
 
 class CacheSettingsTests(unittest.TestCase):
+    def test_lora_is_opt_in_and_disabled_paths_are_untouched(self):
+        native=Path('base.gguf');pack=Path('pack')
+        for settings in ({},{'LoraOn':'关闭','LoraPath':'missing','LoraScale':'invalid'}):
+            self.assertEqual(launch.lora_paths(settings,native,pack,True),(pack,native,None))
+
+    def test_lora_missing_path_and_incompatible_dense_mode_fail(self):
+        with self.assertRaises(ValueError):launch.lora_paths({'LoraOn':'开启'},Path('base'),Path('pack'),False)
+        with self.assertRaises(ValueError):launch.lora_paths({'LoraOn':'开启','DenseSame':'关闭','LoraPath':'test'},Path('base'),Path('pack'),False)
+
     def test_legacy_config_enables_checkpoints_not_parking(self):
         args = launch.cache_arguments({'Cache': '0', 'Slots': '4'})
         self.assertEqual(args[:4], ['--prompt-cache', '6', '--prompt-cache-every', '4096'])

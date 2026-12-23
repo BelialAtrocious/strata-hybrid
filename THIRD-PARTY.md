@@ -13,3 +13,5 @@
 完整许可文本见发布包 `backend/LICENSE` 及 `backend/runtime/LICENSE.txt`。
 
 strata-hybrid 管理器自身以 MIT 许可发布，见 `LICENSE`。
+
+本地 LoRA 实验功能的 GDN value-head 排列依据 llama.cpp 的 `_LinearAttentionVReorderBase`（ggml authors，MIT），通过现有 Strata GGUF/量化工具生成独立缓存；来源和具体边界见 `LORA.md`。ggml 的许可文本保留在 `licenses/llama.cpp-MIT.txt`。本机下载的两个测试适配器不属于本项目代码，不加入发布打包；其来源、版本和许可见各自 `adapters/` 目录中的 `SOURCE.json` 和模型卡。

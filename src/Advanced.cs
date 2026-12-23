@@ -59,6 +59,19 @@ partial class Manager {
     void SetValue(string key,string value){var c=inputs[key];if(c is ComboBox)((ComboBox)c).SelectedItem=value;else ((TextBox)c).Text=value;}
     void Toggle(string key,string title,string initial="关闭"){Field(key,title,initial,"开启","关闭");}
     void AdvancedControls(){
+        group="LoraOptions";Toggle("LoraOn","启用 LoRA");Field("LoraScale","LoRA 强度","1");
+        group=null;
+        inputs["LoraPath"]=Box("LoraPath");defaults["LoraPath"]="";
+        Bind("LoraFile",()=>{var d=new Microsoft.Win32.OpenFileDialog{Filter=I18n.Translate("LoRA 适配器|*.gguf;*.safetensors")};if(d.ShowDialog(w)==true)Box("LoraPath").Text=d.FileName;});
+        Bind("LoraFolder",()=>{var dir=Folder();if(dir!=null)Box("LoraPath").Text=dir;});
+        Bind("LoraInspect",()=>{
+            if(root=="")throw new Exception("请先选择后端目录。");
+            string temp=Path.GetTempFileName();
+            var cfg=inputs.Keys.ToDictionary(k=>k,k=>Value(k));cfg["Model"]=Box("Model").Text;
+            Write(temp,Json(cfg));
+            Tool(Python(),"-I -X utf8 -u launch.py --lora-inspect \""+temp+"\"",null,code=>File.Delete(temp));
+        });
+        Bind("LoraCache",()=>{if(root!=""){string dir=FileAt("lora-cache");Directory.CreateDirectory(dir);Process.Start("explorer.exe","\""+dir+"\"");}});
         group="Flags";
         string[] names={"GFX103X 实验内核","PREFILL_MMQ","DENSE_I8 + UPMIX / F32O","ROUTE / HC_Q8 / TSUM","EXPDEC · Gate / Up","EXPDEC_DOWN","MTP · 2-bit 草稿代理","禁用 SH_STREAM"};
         for(int i=0;i<flags.Length;i++)Field(flags[i],names[i],"自动","自动","开启","关闭");
@@ -111,6 +124,11 @@ partial class Manager {
         foreach(var key in new[]{"R","DR","MinB","Pin","Keep","Prefill"})if(Value(key)!="auto")Number(key,key=="Prefill"?512:key=="Pin"||key=="Keep"?0:1,key=="Prefill"?16384:key=="MinB"?16:key=="R"||key=="DR"?8:64,true);
         Number("Cache",0,16384,true);Number("Slots",1,128,true);Number("ImageTokens",1,65536,true);
         Number("PromptCache",0,64,true);Number("CacheEvery",0,524288,true);
+        if(Value("LoraOn")=="开启"){
+            double scale;if(!double.TryParse(Value("LoraScale"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out scale)||double.IsNaN(scale)||double.IsInfinity(scale)||scale< -8||scale>8)throw new Exception("LoRA 强度必须是 -8 到 8 之间的有限数字。");
+            if(!File.Exists(Value("LoraPath"))&&!Directory.Exists(Value("LoraPath")))throw new Exception("请选择存在的 LoRA 文件或 PEFT 目录。");
+            if(Value("DenseSame")!="开启")throw new Exception("LoRA 需要启用 Native 同时用于 Dense。");
+        }
         if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");
     }
     string[] PresetValues(int mode){
@@ -257,6 +275,10 @@ partial class Manager {
                 if(keys[1]=="Effort"&&value=="off")value="none";
                 result[keys[1]]=value;
             }
+        }
+        if(data.ContainsKey("strata_hybrid_lora")){
+            var lora=data["strata_hybrid_lora"] as Obj;
+            if(lora!=null){result["LoraOn"]="开启";result["LoraPath"]=V(lora,"path");result["LoraScale"]=V(lora,"scale");result["Pack"]=V(lora,"source_pack");result["Native"]=V(lora,"source_native");result["Tokenizer"]=V(lora,"source_tokenizer");}
         }
         return result;
     }
