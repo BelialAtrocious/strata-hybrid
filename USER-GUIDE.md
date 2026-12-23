@@ -1,8 +1,12 @@
-# strata-hybrid 1.4.0 Preview
+# strata-hybrid 1.4.1
+
+## Mixed expert quantization
+
+The existing RDNA2 engine now accepts independent gate/up IQ/K quantization types, preserving the original expert encoding. The release contains `gfx1030 / gfx1031 / gfx1032`; only RX 6800 (`gfx1030`) has been tested on hardware. NVFP4 KV, PLE and MTP remain supported. This is compatibility support, not a model-quality or performance improvement. Extract into a new folder and rerun **Tools → One-click setup** for mixed models. See [MIXED-QUANT.md](./MIXED-QUANT.md) for supported formats and limits.
 
 ## Experimental LoRA support
 
-The Launch page now has a **LoRA adapter** card: choose a PEFT folder, `adapter_model.safetensors` or a LoRA GGUF; inspect it, enable it and start the service. Scale 1 uses the training scale; scale 0 uses the untouched base. Stop/restart when changing it. Off by default. This is an approximate load-time merge onto the quantized base, with Q8_0 re-quantization, extra VRAM and disk use; it is not runtime hot-swapping. See [LORA.md](./LORA.md) for supported targets, limitations, examples and rollback, and [LORA-VALIDATION.md](./LORA-VALIDATION.md) for validation. This is a prerelease; v1.3.1 remains available as the stable release. Adapter weights and prepared caches are not bundled.
+The Launch page has a **LoRA adapter** card: choose a PEFT folder, `adapter_model.safetensors` or a LoRA GGUF; inspect it, enable it and start the service. Scale 1 uses the training scale; scale 0 uses the untouched base. Stop/restart when changing it. Off by default and still experimental in this stable release. This is an approximate load-time merge onto the quantized base, with Q8_0 re-quantization, extra VRAM and disk use; it is not runtime hot-swapping. See [LORA.md](./LORA.md) for supported targets, limitations, examples and rollback, and [LORA-VALIDATION.md](./LORA-VALIDATION.md) for validation. Adapter weights and prepared caches are not bundled. Mixed experts combined with LoRA have not been integration-tested.
 
 [简体中文](./使用说明.md)
 
@@ -91,4 +95,4 @@ To generate a redistributable archive without weights or machine-local settings:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\release.ps1
 ```
 
-Output: `../dist/strata-hybrid-1.4.0.zip`. The manager uses the MIT license; bundled engines and runtimes retain their own licenses. See `LICENSE` and `THIRD-PARTY.md`.
+Output: `../dist/strata-hybrid-1.4.1.zip`. The manager uses the MIT license; bundled engines and runtimes retain their own licenses. See `LICENSE` and `THIRD-PARTY.md`.

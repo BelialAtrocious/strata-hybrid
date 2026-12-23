@@ -30,3 +30,8 @@ __pycache__/
 /tests/lora-*.json
 *.safetensors
 *.gguf
+
+# Local engine build and validation (not source)
+/.engine-src/
+/.engine-build/
+/ORA-VALIDATION.json

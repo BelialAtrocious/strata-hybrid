@@ -15,3 +15,7 @@
 strata-hybrid 管理器自身以 MIT 许可发布，见 `LICENSE`。
 
 本地 LoRA 实验功能的 GDN value-head 排列依据 llama.cpp 的 `_LinearAttentionVReorderBase`（ggml authors，MIT），通过现有 Strata GGUF/量化工具生成独立缓存；来源和具体边界见 `LORA.md`。ggml 的许可文本保留在 `licenses/llama.cpp-MIT.txt`。本机下载的两个测试适配器不属于本项目代码，不加入发布打包；其来源、版本和许可见各自 `adapters/` 目录中的 `SOURCE.json` 和模型卡。
+
+## 混合专家补丁 / Mixed-expert patch
+
+v1.4.1 混合专家构建在既有 Kickskii RDNA2 引擎上应用 `engine-patches/0001-native-mixed-experts.patch`；基座提交、设计参考、构建设置和测试范围见 `MIXED-QUANT.md`。混合 gate/up 的独立类型和步长设计参考 MIT 许可的 [simplexai-labs/PolyStrata](https://github.com/simplexai-labs/PolyStrata)。本次未更换后端运行库，原引擎与第三方组件的许可仍适用。

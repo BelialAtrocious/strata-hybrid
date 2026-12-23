@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,19 @@ os.chdir(cwd)
 
 
 class CacheSettingsTests(unittest.TestCase):
+    def test_mixed_v6_index_is_not_rewritten_as_legacy_v3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'pack').mkdir()
+            data='# strata native experts v6: layer g_type u_type d_type offset blob_bytes gate_off up_off down_off\n'+''.join(
+                f'{i} 17 22 18 0 1048576 100 200 300\n' for i in range(40))
+            index=root/'pack/native_experts.txt';index.write_text(data,encoding='utf-8')
+            before=Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.object(launch,'root',root):launch.update_index({'ora-00001-of-00002.gguf':123},root/'models')
+            finally:os.chdir(before)
+            self.assertEqual(index.read_text('utf-8'),data)
+
     def test_lora_is_opt_in_and_disabled_paths_are_untouched(self):
         native=Path('base.gguf');pack=Path('pack')
         for settings in ({},{'LoraOn':'关闭','LoraPath':'missing','LoraScale':'invalid'}):

@@ -1,6 +1,8 @@
 # strata-hybrid
 
-> **1.4.0 预发布版：新增实验性 LoRA 支持。** 启动配置页可选择 PEFT / GGUF 适配器并调整强度；默认关闭。采用独立缓存的加载前合并，不是运行时热加载，存在重新量化误差和显存开销。使用与限制见 [LORA.md](./LORA.md)，实测摘要见 [LORA-VALIDATION.md](./LORA-VALIDATION.md)。稳定版仍可使用 v1.3.1。
+> **1.4.1 正式版：混合专家量化支持。** 参考 PolyStrata，为现有 RDNA2 引擎增加独立 gate/up 量化类型，包含 `gfx1030 / gfx1031 / gfx1032`，保留原始专家权重、NVFP4 KV、PLE 和 MTP。仅 RX 6800 实机验证，其他两种架构已构建但未实机验证；这是兼容性支持，不代表量化质量或速度提升。使用与限制见 [MIXED-QUANT.md](./MIXED-QUANT.md)。
+
+> **保留实验性 LoRA 支持，默认关闭。** 启动配置页可选择 PEFT / GGUF 适配器并调整强度。采用独立缓存的加载前合并，不是运行时热加载，存在重新量化误差和显存开销。使用与限制见 [LORA.md](./LORA.md)，实测摘要见 [LORA-VALIDATION.md](./LORA-VALIDATION.md)。
 
 [English guide](./USER-GUIDE.md) | [中文说明](./使用说明.md)
 

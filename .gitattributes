@@ -1,0 +1,3 @@
+# Preserve the byte-for-byte engine patch recorded in release BUILD.json.
+# A space-only diff context line is intentional, not source trailing whitespace.
+engine-patches/*.patch -text -whitespace

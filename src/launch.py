@@ -168,8 +168,12 @@ def update_index(files,model):
     if not shard:return
     raw=[s for s in load('pack/native_experts.txt').splitlines() if s]
     rows=[s.split() for s in raw if not s.startswith('#')]
-    if len(rows)!=40 or any(len(r) not in (8,9) or int(r[0])!=i for i,r in enumerate(rows)):raise ValueError(message('专家索引错误','Invalid expert index'))
-    if all(len(r)==8 for r in rows):
+    header=next((s for s in raw if s.startswith('# strata native experts v')),'# strata native experts v3')
+    version=re.match(r'# strata native experts v(\d+)',header)
+    if version and int(version[1]) not in (2,3,4,5,6):raise ValueError(message('专家索引版本不支持','Unsupported expert index version'))
+    fields=9 if version and int(version[1])==6 else 8
+    if len(rows)!=40 or any(len(r) not in (fields,fields+1) or int(r[0])!=i for i,r in enumerate(rows)):raise ValueError(message('专家索引错误','Invalid expert index'))
+    if all(len(r)==fields for r in rows):
         # 专家直接读自 --native（trunk40 视图）的绝对偏移，无需附加原始分片路径
         return
     if '--check' in sys.argv:return
@@ -181,7 +185,7 @@ def update_index(files,model):
         if not link.exists():_winapi.CreateJunction(str(model),str(link))
         if link.resolve()!=model:raise ValueError(message('model-source 路径已被占用','model-source path is already in use'))
         source='model-source/'+shard
-    write('pack/native_experts.txt','# strata native experts v3\n'+''.join(' '.join(r[:8])+' '+source+'\n' for r in rows))
+    write('pack/native_experts.txt',header+'\n'+''.join(' '.join(r[:fields])+' '+source+'\n' for r in rows))
 
 if __name__=='__main__':
     if '--prepare' in sys.argv:convert(Path(sys.argv[2]),Path(sys.argv[3]))

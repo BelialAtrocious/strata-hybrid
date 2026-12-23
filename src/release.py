@@ -5,9 +5,9 @@ Excludes model weights, prepared model artifacts (pack, mtp, dense/trunk),
 logs and machine-local settings; those are created by one-click setup.
 """
 from pathlib import Path
-import json, os, sys, zipfile
+import argparse, hashlib, json, os, sys, zipfile
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj.parent / "dist"
@@ -43,7 +43,31 @@ def include(rel: Path) -> bool:
     return True
 
 
+def engine_overrides(engine=None, build_info=None):
+    if (engine is None) != (build_info is None):
+        raise ValueError("--engine and --engine-build-info must be provided together")
+    if engine is None:
+        return {}
+    engine, build_info = Path(engine), Path(build_info)
+    data = json.loads(build_info.read_text("utf-8"))
+    expected = {"gfx1030", "gfx1031", "gfx1032"}
+    if set(data.get("archs", [])) != expected:
+        raise ValueError("release engine must include gfx1030, gfx1031 and gfx1032")
+    actual = hashlib.sha256(engine.read_bytes()).hexdigest()
+    if data.get("engine_build", {}).get("sha256") != actual:
+        raise ValueError("release engine SHA256 does not match build metadata")
+    return {"backend/bin/strata.exe": engine, "backend/bin/BUILD.json": build_info}
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", type=Path, help="use a separately tested release engine")
+    parser.add_argument("--engine-build-info", type=Path, help="matching BUILD.json with engine SHA256")
+    args = parser.parse_args()
+    try:
+        overrides = engine_overrides(args.engine, args.engine_build_info)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
     if not exe.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
     for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py"):
@@ -57,13 +81,16 @@ def main():
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
         def add(path: Path, arc: str):
             nonlocal count
-            z.write(path, arc)
+            z.write(overrides.get(arc, path), arc)
             count += 1
         add(exe, "strata-hybrid.exe")
-        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "LICENSE", "THIRD-PARTY.md"):
+        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md"):
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
         add(proj / "licenses/llama.cpp-MIT.txt", "licenses/llama.cpp-MIT.txt")
+        for p in (proj / "engine-patches").iterdir():
+            if p.is_file() and p.suffix in (".patch", ".md", ".ps1", ".py"):
+                add(p, "engine-patches/" + p.name)
         for p in src.iterdir():
             if p.is_file():add(p, "src/" + p.name)
         for p in (proj / "tests").iterdir():

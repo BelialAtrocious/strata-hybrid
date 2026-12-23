@@ -24,6 +24,9 @@ partial class Manager {
         Assert(I18n.Resolve("zh-CN","en-US")=="zh-CN","Manual Chinese");
         var app=new Application();var m=new Manager();
         try{
+            // Exercise a legacy config, not the user's currently saved LoRA preference.
+            // Apply only changes the in-memory controls; never save this test fixture.
+            m.Apply(new System.Collections.Generic.Dictionary<string,string>());
             var values=m.inputs.Keys.ToDictionary(k=>k,k=>m.Value(k));
             Assert(m.Value("LoraOn")=="关闭","Legacy configs must not enable LoRA");
             m.SetValue("LoraPath",@"C:\中文模型\测试 LoRA.gguf");m.SetValue("LoraScale","-0.5");
