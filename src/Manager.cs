@@ -107,7 +107,7 @@ partial class Manager {
         tray.DoubleClick+=(s,e)=>Show();tray.Visible=true;
         var tabs=Get<StackPanel>("Tabs");
         foreach(Button tab in tabs.Children)tab.Click+=(s,e)=>SelectPage(tabs.Children.IndexOf((Button)s));
-        group="EngineOptions";Field("BackendKind","推理后端","strata","strata","llama.cpp");Field("RdnaPreset","RDNA2 预设","auto","auto","fast","strict");group=null;
+        group="EngineOptions";Field("BackendKind","推理后端","strata","strata","llama.cpp","strata-glimmer");Field("RdnaPreset","RDNA2 预设","auto","auto","fast","strict");group=null;
         Field("Context","上下文 · tokens","262144");Field("Resident","常驻 KV · tokens","32768");
         Field("KV","KV 格式","nvfp4","nvfp4","q4_0","k8v4","fp16","fp8");Field("Reserve","显存预留 · MiB","1536");
         Field("Spec","MTP 窗口","3","0","1","2","3","4","5","6","7","8");Field("Threshold","草稿置信度","0.5");
@@ -129,7 +129,7 @@ partial class Manager {
         if(found!=null)Guard(()=>Load(found));else Message("请选择带有 launch.py 和 bin 文件夹的 Kickskii 后端目录。");
         State();timer.Tick+=(s,e)=>Tick();timer.Start();
         InitLanguage();
-        ((ComboBox)inputs["BackendKind"]).SelectionChanged+=(s,e)=>{UpdateBackendUi();UpdateModel();State();};
+        ((ComboBox)inputs["BackendKind"]).SelectionChanged+=(s,e)=>{UpdateBackendUi();UpdateModel();State();RefreshSetupState();};
         ((ComboBox)inputs["RdnaPreset"]).SelectionChanged+=(s,e)=>{UpdatePreset();UpdateBackendUi();};
         UpdateBackendUi();
     }
@@ -205,14 +205,16 @@ partial class Manager {
         if(root=="")throw new Exception("请先选择后端目录。");
         var cfg=inputs.Keys.ToDictionary(k=>k,k=>Value(k));
         cfg["Model"]=Box("Model").Text.Trim().Trim('"');
-        if(!IsLlama&&Value("Native")==""&&!Directory.Exists(cfg["Model"]))throw new Exception("模型目录不存在，请重新选择。");
+        if(IsQwen&&Value("Native")==""&&!Directory.Exists(cfg["Model"]))throw new Exception("模型目录不存在，请重新选择。");
         ValidateAdvanced();
-        double max=Number("Context",1024,524288,true);Number("Resident",0,max,true);Number("Reserve",0,16384,true);
-        Number("Port",1,65535,true);Number("Threshold",0,1,false);Number("Budget",0,max,true);Number("Threads",1,128,true);
+        double max=Number(IsLlama?"LlamaContext":IsGlimmer?"GlimmerContext":"Context",IsLlama?512:IsGlimmer?4096:1024,524288,true);
+        if(IsQwen){Number("Resident",0,max,true);Number("Threshold",0,1,false);Number("Threads",1,128,true);}
+        if(!IsGlimmer)Number("Reserve",0,16384,true);
+        Number("Port",1,65535,true);Number("Budget",0,max,true);
         var shared=new Obj{{"temperature",Number("temperature",0,2,false)},{"top_p",Number("top_p",0.001,1,false)},{"top_k",(int)Number("top_k",1,64,true)}};
         if(Value("seed")!="")shared["seed"]=(int)Number("seed",1,int.MaxValue,true);
         if(server!=null){if(!connected)throw new Exception("请等待服务就绪。");if(IsLlama)throw new Exception("llama.cpp 采样默认值需停止服务后保存；API 请求可自行覆盖。");Http(endpoint+"/settings",Json(new {defaults=shared}));}
-        else Write(FileAt("run.shared-settings.json"),Json(shared));
+        else if(!IsLlama)Write(FileAt(IsGlimmer?"run.glimmer.shared-settings.json":"run.shared-settings.json"),Json(shared));
         Write(FileAt("manager.json"),Json(cfg));Write(location,root);
         if(notify)Message(server==null?"配置已保存。":"采样参数已应用至后续请求。");
     }
@@ -267,18 +269,19 @@ partial class Manager {
         Text("Status").Text=off?"●  已停止":checking?"●  检查中":connected?"●  就绪":"●  加载中";
         Get<StackPanel>("Locked").IsEnabled=Btn("Reset").IsEnabled=off&&utility==null;
         Get<StackPanel>("AdvancedPanel").IsEnabled=off;
-        Btn("Chat").IsEnabled=connected;Btn("Bench").IsEnabled=connected&&!IsLlama;
+        Btn("Chat").IsEnabled=connected;Btn("Bench").IsEnabled=connected&&IsQwen;
         if(w.FindName("Setup")!=null){Btn("Setup").IsEnabled=off&&root!=""&&utility==null;Btn("Recheck").IsEnabled=off&&root!=""&&utility==null;}
         Btn("Check").IsEnabled=Btn("Start").IsEnabled=off&&root!=""&&utility==null;Btn("Stop").IsEnabled=!off;
         Btn("BackendPick").IsEnabled=off&&utility==null;
         foreach(string key in new[]{"Device","Large","Venv","Prepare","Parity","Unpack","Original","Import"})Btn(key).IsEnabled=off&&root!=""&&utility==null;
-        if(IsLlama)foreach(string key in new[]{"Device","Large","Prepare","Parity","Unpack","Original"})Btn(key).IsEnabled=false;
+        if(!IsQwen)foreach(string key in new[]{"Device","Large","Prepare","Parity","Unpack","Original","Detect","Bundled"})Btn(key).IsEnabled=false;
+        else foreach(string key in new[]{"Detect","Bundled"})Btn(key).IsEnabled=off&&utility==null;
         Btn("Open").IsEnabled=root!="";Btn("Save").IsEnabled=root!=""&&(off||connected);
         Btn("LoraInspect").IsEnabled=off&&utility==null&&root!="";
         Get<ProgressBar>("Progress").IsIndeterminate=!off&&!connected;
         Get<ProgressBar>("Progress").Value=connected?100:0;
         Text("Phase").Text=off?"等待启动":connected?"已就绪":checking?"正在检查…":"加载模型中…";
-        if(off){Text("Rate").Text="—";Text("Summary").Text=(IsLlama?"llama.cpp · HIP 7.2 / CPU":"引擎     Kickskii RDNA2")+"\n模型     "+modelName;}
+        if(off){Text("Rate").Text="—";Text("Summary").Text=(IsQwen?"引擎     Kickskii RDNA2":BackendTitle+" · HIP 7.2")+"\n模型     "+modelName;}
     }
     static string Tail(string p){
         if(!File.Exists(p))return "";
@@ -287,7 +290,7 @@ partial class Manager {
     }
     void RefreshLog(){
         if(page!=2)return;
-        string text=engineLog&&root!=""&&!IsLlama?Tail(FileAt("Kickskii.log")):console;
+        string text=engineLog&&root!=""&&!IsLlama?Tail(FileAt(IsGlimmer?"Glimmer.log":"Kickskii.log")):console;
         if(engineLog&&clearMarker.Length>0){int pos=text.LastIndexOf(clearMarker,StringComparison.Ordinal);if(pos>=0)text=text.Substring(pos+clearMarker.Length);}
         if(Box("Logs").Text!=text){Box("Logs").Text=text;Box("Logs").ScrollToEnd();}
     }
@@ -305,8 +308,8 @@ partial class Manager {
         try{
             if(!connected&&!ready){if(seconds>180)Message("加载时间较长，建议检查后台日志。");return;}
             var m=await Task.Run(()=>llama?LlamaMetrics(url):Http(url+"/metrics"));if(server!=proc)return;
-            if(!connected){connected=true;State();Message(IsLlama?"llama.cpp ready · API model: strata-hybrid":"服务已就绪。"+(Value("Port")=="8179"?"可在 OpenCode 选择 strata-kickskii/qwen4-35b-a3b。":"请同步更新客户端端口。"));if(Value("Browser")=="开启")OpenChat();}
-            if(IsLlama)RenderLlama(m);else Render(m);
+            if(!connected){connected=true;State();Message(IsLlama?"llama.cpp ready · API model: strata-hybrid":IsGlimmer?"strata-glimmer ready · API model: muse-glimmer":"服务已就绪。"+(Value("Port")=="8179"?"可在 OpenCode 选择 strata-kickskii/qwen4-35b-a3b。":"请同步更新客户端端口。"));if(Value("Browser")=="开启")OpenChat();}
+            if(IsLlama)RenderLlama(m);else if(IsGlimmer)RenderGlimmer(m);else Render(m);
         }catch(Exception e){if(server==proc){Message("监控读取失败，正在重试。"+e.Message);Text("MonitorState").Text="监控连接中断；当前显示上次采样，非实时数据。";}}finally{polling=false;}
     }
     static string V(Obj o,string key){return o.ContainsKey(key)&&o[key]!=null?o[key].ToString():"—";}

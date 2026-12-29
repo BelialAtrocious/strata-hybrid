@@ -15,7 +15,7 @@ class LocalizationTests {
             try{Manager.TestBackendProcess(args[1],args[2]);Console.WriteLine("WPF backend lifecycle passed.");return 0;}
             catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
-        try{Manager.TestLocalization(args.Length>0?args[0]:null,args.Length>1?args[1]:null);Console.WriteLine("Localization and monitor tests passed.");return 0;}
+        try{Manager.TestLocalization(args.Length>0?args[0]:null,args.Length>1?args[1]:null,args.Length>2?args[2]:null);Console.WriteLine("Localization and monitor tests passed.");return 0;}
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
@@ -25,7 +25,7 @@ partial class Manager {
         var app=new Application();var m=new Manager();
         System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(m.w.Dispatcher));
         var savedFiles=new System.Collections.Generic.Dictionary<string,byte[]>();
-        foreach(var file in new[]{"manager.json","run.json","run.shared-settings.json"}){
+        foreach(var file in new[]{"manager.json","run.json","run.shared-settings.json","run.glimmer.json","run.glimmer.shared-settings.json"}){
             string path=Path.Combine(backend,file);savedFiles[path]=File.Exists(path)?File.ReadAllBytes(path):null;
         }
         try{
@@ -61,18 +61,27 @@ partial class Manager {
         }
     }
     static void Assert(bool condition,string message){if(!condition)throw new Exception(message);}
-    internal static void TestLocalization(string screenshot,string snapshot){
+    internal static void TestLocalization(string screenshot,string snapshot,string defaultSettings){
         var prom=ParsePrometheus("# comment\nllamacpp:tokens_predicted_total 42\nllamacpp:predicted_tokens_seconds 2.5e1\nllamacpp:prompt_tokens_seconds NaN\n");
         Assert(D(prom,"tokens_predicted_total")==42 && D(prom,"predicted_tokens_seconds")==25 && !prom.ContainsKey("prompt_tokens_seconds"),"llama.cpp metrics parsing");
         var rdna=ReadRun(new Obj{{"args",new object[]{"--kv","nvfp4"}},{"qwen4_mtp","draft"},{"qwen4_mtp_mode","on"},
             {"qwen4_mtp_spec",4},{"qwen4_mtp_min_p",0.35},{"env",new Obj{{"STRATA_GFX103_DEFAULTS","0"}}}});
         Assert(rdna["MtpOn"]=="开启" && rdna["MtpDir"]=="draft" && rdna["Spec"]=="4" && rdna["Threshold"]=="0.35" && rdna["Experimental"]=="关闭","RDNA2 0.1.96 config import");
+        var glimmerRun=ReadRun(new Obj{{"arch","muse-glimmer"},{"args",new object[]{"--model","Muse.gguf","--ctx","32768","--draft","draft.gguf","--mmproj","vision.gguf","--vision-mode","cpu"}},
+            {"sampling",new Obj{{"temperature",0.5},{"seed",42}}},{"env",new Obj{{"STRATA_GLIMMER_PA_RDNA2","1"}}},{"effort","off"},{"port",9123}});
+        Assert(glimmerRun["BackendKind"]=="strata-glimmer"&&glimmerRun["GlimmerDrafting"]=="dflash2"&&glimmerRun["GlimmerVision"]=="cpu"&&glimmerRun["GlimmerContext"]=="32768","Native Glimmer config import");
+        Assert(glimmerRun["temperature"]=="0.5"&&glimmerRun["seed"]=="42"&&glimmerRun["Effort"]=="none"&&glimmerRun["Port"]=="9123"&&glimmerRun["GlimmerRdna2Attention"]=="1","Glimmer sampling/environment import");
         foreach(string culture in new[]{"zh-CN","zh-TW","zh-HK","zh-SG","zh"})Assert(I18n.Resolve("system",culture)=="zh-CN","Chinese detection: "+culture);
         foreach(string culture in new[]{"en-US","de-DE","ja-JP","fr-FR",""})Assert(I18n.Resolve("system",culture)=="en","English fallback: "+culture);
         Assert(I18n.Resolve("en","zh-CN")=="en","Manual English");
         Assert(I18n.Resolve("zh-CN","en-US")=="zh-CN","Manual Chinese");
         var app=new Application();var m=new Manager();
         try{
+            if(!string.IsNullOrEmpty(defaultSettings)){
+                var packaged=Read<System.Collections.Generic.Dictionary<string,string>>(defaultSettings);
+                Assert(packaged.Count==m.defaults.Count,"Packaged/UI settings count differs");
+                foreach(var setting in m.defaults)Assert(packaged.ContainsKey(setting.Key)&&packaged[setting.Key]==setting.Value,"Packaged/UI default differs: "+setting.Key);
+            }
             // Exercise a legacy config, not the user's currently saved LoRA preference.
             // Apply only changes the in-memory controls; never save this test fixture.
             m.Apply(new System.Collections.Generic.Dictionary<string,string>());
@@ -103,6 +112,15 @@ partial class Manager {
             Assert(m.Get<Border>("LlamaCard").Visibility==Visibility.Visible&&m.Get<Border>("LoraCard").Visibility==Visibility.Collapsed,"llama.cpp backend cards");
             Assert(!((FrameworkElement)m.inputs["KV"].Parent).IsEnabled&&!m.Btn("Fast").IsEnabled,"Strata-only controls must be disabled for llama.cpp");
             Assert(m.Value("KV")==values["KV"]&&m.Value("Context")==values["Context"],"Switching backends changed Strata settings");
+            m.SetValue("LlamaSpecType","draft-dflash2");m.SetValue("LlamaVision","cpu");
+            m.SetValue("LlamaDraftModel",@"C:\中文模型\draft.gguf");
+            m.SetValue("BackendKind","strata-glimmer");m.UpdateBackendUi();
+            Assert(m.Get<Border>("GlimmerCard").Visibility==Visibility.Visible&&m.Get<Border>("LlamaCard").Visibility==Visibility.Collapsed&&m.Get<Border>("LoraCard").Visibility==Visibility.Collapsed,"Independent Glimmer card");
+            Assert(!((FrameworkElement)m.inputs["RdnaPreset"].Parent).IsEnabled&&!m.Btn("Fast").IsEnabled,"Glimmer must not apply Qwen presets");
+            Assert(m.Value("GlimmerDrafting")=="off"&&m.Value("GlimmerVision")=="off","Glimmer sidecars opt in");
+            m.SetValue("GlimmerVision","cpu");m.SetValue("GlimmerDrafting","dflash2");
+            m.SetValue("BackendKind","llama.cpp");m.UpdateBackendUi();
+            Assert(m.Value("LlamaSpecType")=="draft-dflash2"&&m.Value("LlamaVision")=="cpu"&&m.Value("LlamaDraftModel")==@"C:\中文模型\draft.gguf","Backend switches preserve independent settings");
             m.RenderLlama(new Obj{{"tokens_predicted_total",42},{"prompt_tokens_total",100},{"predicted_tokens_seconds",25},{"requests_processing",0}});
             Assert(m.Text("TotalStats").Text.Contains("42")&&m.metrics["ttft"].Value.Text=="—","llama.cpp monitor must not fabricate Strata metrics");
             m.SetValue("BackendKind","strata");m.UpdateBackendUi();

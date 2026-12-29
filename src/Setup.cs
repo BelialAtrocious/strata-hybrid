@@ -29,6 +29,7 @@ partial class Manager {
             return;
         }
         if(IsLlama){Text("SetupState").Text=Mark(RuntimeOk())+" llama.cpp · HIP 7.2 / CPU\n"+I18n.Translate("选择原始 GGUF，直接检查并启动，无需标定或转换。");Text("SetupHint").Text=I18n.Translate("Strata 的一键配置、大页授权和模型准备不适用于此后端。");return;}
+        if(IsGlimmer){Text("SetupState").Text=Mark(RuntimeOk())+" strata-glimmer · HIP 7.2\n"+I18n.Translate("选择 Muse-Glimmer GGUF 及可选的草稿、视觉文件。");Text("SetupHint").Text=I18n.Translate("Glimmer 不使用 QWEN4 的 Pack、PLE/MTP 目录或 rocBLAS 标定。");return;}
         bool run=RuntimeOk(),roc=RocblasTable()!="",active=LargePageReady(),model=ModelReady();
         bool wantLarge=Value("LargePages")!="关闭",granted=LargePageGranted();
         string largeLine=!wantLarge?"[已关闭] 大页优化"
@@ -70,6 +71,7 @@ partial class Manager {
     bool RuntimeOk(){
         if(root==""||!Directory.Exists(root))return false;
         if(IsLlama)return new[]{"runtime/python.exe","llama_support.py","llama/llama-server.exe","llama/ggml-hip.dll","llama/amdhip64_7.dll","llama/rocblas.dll","llama/llama-server-impl.dll"}.All(f=>File.Exists(FileAt(f)));
+        if(IsGlimmer)return new[]{"runtime/python.exe","glimmer_support.py","glimmer/strata-glimmer.exe","glimmer/amdhip64_7.dll","glimmer/terminal/serve/server.py"}.All(f=>File.Exists(FileAt(f)));
         string[] need={"bin/strata.exe","bin/amdhip64_7.dll","bin/rocm/bin/rocblas.dll","bin/tune_rocblas.exe","runtime/python.exe","terminal/serve/server.py"};
         return need.All(f=>File.Exists(FileAt(f)));
     }
@@ -185,6 +187,7 @@ partial class Manager {
         SelectPage(2);
         try{
             if(IsLlama){Save(false);await Exec(Python(),"-I -X utf8 launch.py --check");Message("llama.cpp 配置检查通过，可直接启动。");SelectPage(0);return;}
+            if(IsGlimmer){Save(false);await Exec(Python(),"-I -X utf8 launch.py --check");Message("Glimmer 配置检查通过；真实推理兼容性由加载模型时确认。");SelectPage(0);return;}
             Step("1/5 检查运行库");
             if(!RuntimeOk())throw new Exception("后端文件不完整，请重新解压完整的发布包。");
             if(File.Exists(FileAt("bin/amd_comgr.dll.zip"))&&!File.Exists(FileAt("bin/amd_comgr.dll")))await Exec("bin/unpack_comgr.bat","");

@@ -1,5 +1,7 @@
 # strata-hybrid
 
+> **预发布：1.6.0-preview.1 三引擎。** 保留 Kickskii/QWEN4，补齐通用 llama.cpp 的 MTP/DFlash 等投机解码与 CPU/GPU 视觉设置，新增独立的 `strata-glimmer` HIP 7.2 引擎。Glimmer 已完成三架构编译和协议测试，尚缺真实 Muse-Glimmer 权重验证，**仅供测试，不替代 v1.5.0 正式版**。建议先将便携包解压到新目录。配置、构建方式和优化复用边界见 [三引擎说明](THREE-ENGINES.md)。
+
 > **1.5.0：双后端。** Strata 同步 [v0.1.96-rdna2-hotfix](https://github.com/Kickskii/Strata-gfx1031-fork/releases/tag/v0.1.96-rdna2-hotfix)，保留混合专家扩展；新增 **llama.cpp b13791 / HIP SDK 7.2**，直接运行通用稠密或 MoE GGUF。目标架构均为 `gfx1030 / gfx1031 / gfx1032`。本机仅有 QWEN4 MoE 和 RX 6800；不将其结果当作稠密模型、其他显卡或长上下文的实测结论。完整验证范围见 [发布说明](RELEASE-NOTES.md)。
 
 > **1.4.1 正式版：混合专家量化支持。** 参考 PolyStrata，为现有 RDNA2 引擎增加独立 gate/up 量化类型，包含 `gfx1030 / gfx1031 / gfx1032`，保留原始专家权重、NVFP4 KV、PLE 和 MTP。仅 RX 6800 实机验证，其他两种架构已构建但未实机验证；这是兼容性支持，不代表量化质量或速度提升。使用与限制见 [MIXED-QUANT.md](./MIXED-QUANT.md)。
@@ -62,7 +64,7 @@ $old = "$env:LOCALAPPDATA\Programs\Strata Hybrid\backend"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 ```
 
-原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。`build.ps1` 同步三个 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
+原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。开发分支还须按 [三引擎说明](THREE-ENGINES.md) 导入 Glimmer。`build.ps1` 同步 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 

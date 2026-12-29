@@ -1,0 +1,27 @@
+param(
+    [Parameter(Mandatory=$true)][string]$SourceDir,
+    [Parameter(Mandatory=$true)][string]$BuildDir,
+    [string]$HipRoot='C:/Program Files/AMD/ROCm/7.2',
+    [string]$CMake='cmake',
+    [string]$Ninja='ninja',
+    [int]$Jobs=2
+)
+$ErrorActionPreference='Stop'
+$HipRoot=$HipRoot.Replace('\','/')
+$head=& git -C $SourceDir rev-parse HEAD
+if($LASTEXITCODE -or $head -ne '233fe3b3d56092434d36943ce7128b102cda3534'){throw 'Expected pinned Niko1221/Strata Glimmer source'}
+$env:HIP_PATH=$HipRoot
+$env:ROCM_PATH=$HipRoot
+$env:HIP_PLATFORM='amd'
+$env:PATH="$HipRoot/bin;"+$env:PATH
+$options=@('-G','Ninja','-S',"$SourceDir/engine/src/glimmer",'-B',$BuildDir,'-DCMAKE_BUILD_TYPE=Release',
+    '-DSTRATA_ENABLE_HIP=ON','-DSTRATA_ENABLE_CUDA=OFF','-DSTRATA_BUILD_TESTS=ON',
+    '-DCMAKE_HIP_ARCHITECTURES=gfx1030;gfx1031;gfx1032',"-DCMAKE_PREFIX_PATH=$HipRoot",
+    "-DCMAKE_CXX_COMPILER=$HipRoot/bin/clang++.exe","-DCMAKE_HIP_COMPILER=$HipRoot/bin/clang++.exe",
+    "-DCMAKE_MAKE_PROGRAM=$Ninja")
+& $CMake @options
+if($LASTEXITCODE){throw 'Glimmer HIP configure failed'}
+& $CMake --build $BuildDir --parallel $Jobs --target strata-glimmer glimmer_protocol_tests
+if($LASTEXITCODE){throw 'Glimmer HIP build failed'}
+& (Join-Path $BuildDir 'glimmer_protocol_tests.exe')
+if($LASTEXITCODE){throw 'Glimmer native protocol tests failed'}

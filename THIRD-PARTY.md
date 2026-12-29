@@ -1,5 +1,9 @@
 # 第三方组件
 
+## strata-glimmer / HIP 7.2 (1.6.0-preview.1)
+
+`backend/glimmer/strata-glimmer.exe` 及独立 `terminal/` 来自 [Niko1221/Strata](https://github.com/Niko1221/Strata/tree/233fe3b3d56092434d36943ce7128b102cda3534)，固定提交 `233fe3b3d56092434d36943ce7128b102cda3534`，使用 HIP SDK 7.2 编译 `gfx1030/1031/1032`，未应用 QWEN4 混合专家补丁。上游 MIT 许可、组件 notices（包括 Glimmer HIP 内核归属）和 HIP/COMGR 许可保存在该目录。精确来源、目标架构和逐文件哈希见 `backend/glimmer/BUILD.json`。不使用 Kickskii rocBLAS 标定表，不包含模型权重。
+
 应用和安装程序图标来自 [Niko1221/Strata](https://github.com/Niko1221/Strata/blob/5a390ff9c9b4091b4dfa290328e0588fcdf18537/app/desktop/src-tauri/icons/icon.ico)，见 [MIT 许可](licenses/Strata-MIT.txt)。
 
 `backend/` 的 Strata 组件来自 [Kickskii/Strata-gfx1031-fork](https://github.com/Kickskii/Strata-gfx1031-fork) 的 `v0.1.96-rdna2-hotfix`，沿用 Hybrid 1.4.1 的 Python 运行时、配置模板和专家配置文件，包含：

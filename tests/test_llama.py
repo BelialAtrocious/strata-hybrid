@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -50,6 +51,56 @@ class LlamaTests(unittest.TestCase):
         self.assertIn('{"enable_thinking":false}',args)
         self.assertEqual(args[args.index('--reasoning-budget')+1],'0')
 
+    def test_builtin_mtp_does_not_require_external_draft(self):
+        args=llama.config(self.root,dict(self.settings,LlamaSpecType='draft-mtp',LlamaDraftMax='4'))['args']
+        self.assertEqual(args[args.index('--spec-type')+1],'draft-mtp')
+        self.assertNotIn('--spec-draft-model',args)
+        self.assertEqual(args[args.index('--spec-draft-n-max')+1],'4')
+
+    def test_dflash_requires_and_forwards_matching_draft_selection(self):
+        for kind in ('draft-simple','draft-eagle3','draft-dflash','draft-dflash2','draft-dspark','draft-lilicorr'):
+            with self.subTest(kind=kind):
+                settings=dict(self.settings,LlamaSpecType=kind)
+                with self.assertRaisesRegex(ValueError,'matching draft'):llama.config(self.root,settings)
+                draft=self.root/'dflash.gguf';draft.write_bytes(b'GGUFtest')
+                args=llama.config(self.root,dict(settings,LlamaDraftModel=str(draft),LlamaDraftGpuLayers='0'))['args']
+                self.assertEqual(args[args.index('--spec-draft-model')+1],str(draft))
+                self.assertEqual(args[args.index('--spec-draft-device')+1],'none')
+
+    def test_cpu_vision_does_not_disable_main_gpu(self):
+        proj=self.root/'mmproj.gguf';proj.write_bytes(b'GGUFtest')
+        args=llama.config(self.root,dict(self.settings,LlamaVision='cpu',LlamaProjector=str(proj)))['args']
+        self.assertIn('--no-mmproj-offload',args)
+        self.assertEqual(args[args.index('--mmproj-device')+1],'none')
+        self.assertNotIn('--device',args)
+        self.assertEqual(args[args.index('--gpu-layers')+1],'auto')
+        args=llama.config(self.root,dict(self.settings,LlamaVision='gpu',LlamaProjector=str(proj)))['args']
+        self.assertIn('--mmproj-offload',args)
+        with self.assertRaises(ValueError):llama.config(self.root,dict(self.settings,LlamaVision='cpu'))
+
+    def test_disabled_sidecars_are_never_opened(self):
+        args=llama.config(self.root,dict(self.settings,LlamaDraftModel='missing.gguf',LlamaProjector='missing.gguf'))['args']
+        self.assertIn('--no-mmproj',args)
+        self.assertNotIn('--mmproj',args)
+        self.assertNotIn('--spec-draft-model',args)
+
+    def test_general_runtime_controls(self):
+        args=llama.config(self.root,dict(self.settings,LlamaBatch='1024',LlamaUbatch='256',LlamaParallel='2',LlamaFlash='off',LlamaKV='q5_0'))['args']
+        for flag,value in [('--batch-size','1024'),('--ubatch-size','256'),('--parallel','2'),('--flash-attn','off'),('--cache-type-k','q5_0')]:
+            self.assertEqual(args[args.index(flag)+1],value)
+        self.assertIn('--offline',args)
+
+    def test_invalid_advanced_controls(self):
+        for extra in [dict(LlamaUbatch='4096'),dict(LlamaParallel='0'),dict(LlamaFlash='yes'),
+                      dict(LlamaSpecType='mtp'),dict(LlamaSpecType='draft-mtp',LlamaDraftPMin='nan'),
+                      dict(LlamaSpecType='draft-mtp',LlamaDraftMin='4',LlamaDraftMax='3')]:
+            with self.subTest(extra=extra),self.assertRaises(ValueError):llama.config(self.root,dict(self.settings,**extra))
+
+    def test_auto_detection_excludes_sidecar_models(self):
+        for name in ('dflash-model.gguf','draft-model.gguf','mtp-head.gguf','mmproj-model.gguf','eagle3.gguf'):
+            (self.root/name).write_bytes(b'GGUF')
+        self.assertEqual(llama.model_file({'Model':str(self.root)}),self.model)
+
     def test_missing_hip_does_not_silently_fall_back_to_cpu(self):
         (self.root/'llama/ggml-hip.dll').unlink()
         with self.assertRaisesRegex(FileNotFoundError,'HIP plugin'):
@@ -64,6 +115,29 @@ class LlamaTests(unittest.TestCase):
         with patch.object(llama.subprocess,'Popen') as factory:
             proc=factory.return_value;proc.poll.return_value=1;proc.wait.return_value=1
             with self.assertRaisesRegex(RuntimeError,'code 1'):llama.run(cfg)
+
+    def test_child_environment_isolated_without_mutating_parent(self):
+        cfg=llama.config(self.root,self.settings)
+        inherited=dict(STRATA_EXP_MODE='8',GLIMMER_TEST='1',LLAMA_ARG_MODEL='wrong.gguf',
+                       LLAMA_API_KEY='unwanted-key',MTMD_BACKEND_DEVICE='wrong',PATH='system-path',ROCM_HOME='wrong')
+        with patch.dict(os.environ,inherited),patch.object(llama.socket,'socket') as sock,patch.object(llama.subprocess,'Popen') as factory:
+            sock.return_value.__enter__.return_value.connect_ex.return_value=1
+            proc=factory.return_value;proc.poll.return_value=0;proc.wait.return_value=0
+            llama.run(cfg)
+            env=factory.call_args.kwargs['env']
+            for key in inherited:
+                if key not in ('PATH','ROCM_HOME'):self.assertNotIn(key,env)
+            for key in ('HIP_PATH','ROCM_PATH','ROCM_HOME'):self.assertEqual(env[key],str(self.root/'llama'))
+            self.assertEqual(env['ROCBLAS_TENSILE_LIBPATH'],str(self.root/'llama/rocblas/library'))
+            self.assertEqual(env['PATH'].split(os.pathsep)[0],str(self.root/'llama'))
+            self.assertEqual(env['GGML_CUDA_DISABLE_GRAPHS'],'1')
+            self.assertEqual(os.environ['LLAMA_API_KEY'],'unwanted-key')
+
+    def test_occupied_port_never_starts_a_child(self):
+        with patch.object(llama.socket,'socket') as sock,patch.object(llama.subprocess,'Popen') as factory:
+            sock.return_value.__enter__.return_value.connect_ex.return_value=0
+            with self.assertRaisesRegex(OSError,'active listener'):llama.run(llama.config(self.root,self.settings))
+            factory.assert_not_called()
 
     def test_deployed_launcher_matches_source(self):
         self.assertEqual((PROJECT/'src/llama_support.py').read_bytes(),(PROJECT/'backend/llama_support.py').read_bytes())

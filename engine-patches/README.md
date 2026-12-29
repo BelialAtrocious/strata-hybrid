@@ -1,5 +1,7 @@
 # Native mixed-expert patch
 
+For the independent Glimmer HIP 7.2 backend, use `build-glimmer-hip72.ps1` against unmodified Niko1221/Strata `233fe3b3d56092434d36943ce7128b102cda3534`; do **not** apply `0001-native-mixed-experts.patch`. See `../THREE-ENGINES.md` for integration and untested real-model boundaries.
+
 Apply `0001-native-mixed-experts.patch` to Kickskii/Strata-gfx1031-fork `v0.1.96-rdna2-hotfix` (`42e8b41280aafc6976f1218a01303176905640b5`). Older measurements in `MIXED-QUANT.md` refer to Hybrid 1.4.1; see `../RELEASE-NOTES.md` for current validation.
 
 Hybrid now writes v7 for independent gate/up types. Upstream reserves v6 for Q4S; the reader recognizes legacy Hybrid v6 only by its explicit `layer g_type u_type d_type` header. Homogeneous packs retain v3/v4. The prebuilt upstream engine and packer lack these Hybrid extensions.

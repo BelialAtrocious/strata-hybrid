@@ -1,38 +1,63 @@
 """Opt-in real model/API validation using isolated configs and a disposable process tree."""
 import argparse
+import base64
 import gzip
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'src'))
 from release import DEFAULT_SETTINGS
+from llama_support import SPEC_TYPES
+
+
+def color_png(rgb, size=224):
+    """Small deterministic vision fixture, with no image library or network input."""
+    def chunk(kind, data):
+        return struct.pack('>I', len(data))+kind+data+struct.pack('>I', zlib.crc32(kind+data))
+    pixels=(b'\0'+bytes(rgb)*size)*size
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
+            +chunk(b'IDAT', zlib.compress(pixels))+chunk(b'IEND', b''))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backend', choices=['strata', 'llama.cpp'], required=True)
+    parser.add_argument('--backend', choices=['strata', 'llama.cpp', 'strata-glimmer'], required=True)
     parser.add_argument('--model', type=Path, required=True, help='original GGUF, first shard')
     parser.add_argument('--prepared', type=Path, help='existing Strata prepared model directory')
     parser.add_argument('--runtime', type=Path, default=PROJECT / 'backend')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--preset', default='fast', choices=['auto', 'fast', 'strict'])
     parser.add_argument('--port', type=int, default=18179)
+    parser.add_argument('--spec-type', choices=SPEC_TYPES, default='none', help='llama.cpp speculative mode')
+    parser.add_argument('--draft', type=Path, help='matching llama.cpp or Glimmer draft GGUF')
+    parser.add_argument('--projector', type=Path, help='matching vision projector GGUF')
+    parser.add_argument('--vision', choices=['off','cpu','gpu'], default='off')
     args = parser.parse_args()
     if args.backend=='strata' and args.prepared is None:
         parser.error('--prepared is required for Strata')
+    if args.backend!='llama.cpp' and args.spec_type!='none':parser.error('--spec-type is llama.cpp-only')
+    if args.backend=='strata' and (args.vision!='off' or args.draft):parser.error('These vision/draft controls are for llama.cpp and Glimmer')
+    if args.vision!='off' and args.projector is None:parser.error('--projector is required for vision')
     runtime=args.runtime.resolve(); output=args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     settings=dict(DEFAULT_SETTINGS, BackendKind=args.backend,Model=str(args.model.parent),LlamaModel=str(args.model),
                   LlamaContext='4096',LlamaMoeCache='开启',Context='8192',Resident='8192',Vision='关闭',Effort='none',
-                  Port=str(args.port),RdnaPreset=args.preset)
+                   Port=str(args.port),RdnaPreset=args.preset)
+    settings.update(GlimmerModel=str(args.model),GlimmerVision=args.vision,LlamaVision=args.vision,
+                    LlamaSpecType=args.spec_type)
+    if args.draft:
+        settings.update(LlamaDraftModel=str(args.draft),GlimmerDraftModel=str(args.draft),GlimmerDrafting='dflash2')
+    if args.projector:settings.update(LlamaProjector=str(args.projector),GlimmerProjector=str(args.projector))
     if args.backend=='strata':
         prepared=args.prepared.resolve()
         settings.update(Native=str(next(prepared.glob('trunk*.gguf'))),Pack=str(prepared/'pack'),
@@ -81,6 +106,20 @@ def main():
                 for name in ('ggml-hip.dll','amdhip64_7.dll','hipblas.dll','rocblas.dll'):
                     assert (runtime/'llama'/name) in modules,'Isolated HIP runtime not loaded: '+name
                 results.append(dict(case='hip-offload',passed=True,runtime_dlls=[str(p) for p in modules if p.parent==runtime/'llama']))
+                if args.vision!='off':
+                    expected='CPU' if args.vision=='cpu' else r'ROCm\d+'
+                    evidence=re.findall(r'mtmd_backends: using '+expected+r' backend',native_log)
+                    assert evidence,'Vision device assignment missing from native log'
+                    results.append(dict(case='vision-placement',device=args.vision,evidence=evidence))
+            if args.backend=='strata-glimmer':
+                script=(f"$p=Get-CimInstance Win32_Process -Filter 'ParentProcessId={proc.pid}' | "
+                        "Where-Object {$_.Name -eq 'strata-glimmer.exe'}; "
+                        "if(@($p).Count -ne 1){throw 'Expected one Glimmer engine'}; "
+                        "@((Get-Process -Id $p.ProcessId).Modules | ForEach-Object {$_.FileName}) | ConvertTo-Json")
+                native=subprocess.run(['powershell','-NoProfile','-Command',script],capture_output=True,check=True)
+                modules=[Path(p) for p in json.loads(native.stdout.decode('utf-8-sig'))]
+                assert runtime/'glimmer/amdhip64_7.dll' in modules,'Glimmer must use its isolated HIP runtime'
+                results.append(dict(case='glimmer-hip-runtime',passed=True))
             with request('/') as r:
                 html=r.read()
                 if r.headers.get('Content-Encoding')=='gzip':html=gzip.decompress(html)
@@ -93,6 +132,19 @@ def main():
             assert '42' in text,(text,result)
             assert result['usage']['completion_tokens']>0,result
             results.append(dict(case='arithmetic',elapsed_s=round(elapsed,3),response=result))
+            if args.backend=='llama.cpp' and args.spec_type!='none':
+                result=ask({**body,'max_tokens':96,'messages':[{'role':'user','content':'Write the integers from 1 to 40, separated by commas. No other text.'}]})
+                assert result.get('timings',{}).get('draft_n',0)>0,'Selected speculation never offered draft tokens'
+                results.append(dict(case='speculative-active',spec_type=args.spec_type,response=result))
+            if args.vision!='off':
+                for color,rgb in [('red',(255,0,0)),('blue',(0,0,255))]:
+                    image=color_png(rgb);(output/(color+'.png')).write_bytes(image)
+                    content=[{'type':'text','text':'What is the dominant color in this image? Reply with one English color word only.'},
+                             {'type':'image_url','image_url':{'url':'data:image/png;base64,'+base64.b64encode(image).decode('ascii')}}]
+                    start=time.monotonic();result=ask({**body,'messages':[{'role':'user','content':content}]})
+                    text=result['choices'][0]['message'].get('content') or ''
+                    assert re.search(r'\b'+color+r'\b',text,re.I),(color,result)
+                    results.append(dict(case='vision-'+color,device=args.vision,elapsed_s=round(time.monotonic()-start,3),response=result))
             with request('/v1/chat/completions',{**body,'stream':True,'messages':[{'role':'user','content':'Reply with exactly: BLUE'}]}) as r:
                 pieces=[];done=False
                 for line in r:

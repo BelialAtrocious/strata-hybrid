@@ -59,10 +59,7 @@ partial class Manager {
     void SetValue(string key,string value){var c=inputs[key];if(c is ComboBox)((ComboBox)c).SelectedItem=value;else ((TextBox)c).Text=value;}
     void Toggle(string key,string title,string initial="关闭"){Field(key,title,initial,"开启","关闭");}
     void AdvancedControls(){
-        group="LlamaOptions";Field("LlamaContext","llama.cpp 上下文","8192");Field("LlamaThreads","CPU 线程","6");
-        Field("LlamaGpuLayers","GPU 层数 · auto / all / N","auto");Field("LlamaKV","llama.cpp KV","f16","f16","q8_0","q4_0");Toggle("LlamaMoeCache","MoE 自动缓存");
-        group=null;AddPath("LlamaModel","原始 GGUF · 第一片","LlamaPaths");
-        ((TextBox)inputs["LlamaModel"]).TextChanged+=(s,e)=>UpdateModel();
+        DirectEngineControls();
         group="LoraOptions";Toggle("LoraOn","启用 LoRA");Field("LoraScale","LoRA 强度","1");
         group=null;
         inputs["LoraPath"]=Box("LoraPath");defaults["LoraPath"]="";
@@ -99,7 +96,7 @@ partial class Manager {
         Bind("Fast",()=>Preset(1));Bind("Strict",()=>Preset(2));Bind("Neutral",()=>Preset(0));
         Bind("Bundled",RestoreBundled);
         Bind("Detect",()=>{string dir=Folder();if(dir!=null)Detect(dir);});
-        Bind("ClearLog",()=>{if(engineLog){var s=Tail(FileAt("Kickskii.log"));clearMarker=s.Substring(Math.Max(0,s.Length-160));}else console="";RefreshLog();});
+        Bind("ClearLog",()=>{if(engineLog&&!IsLlama){var s=Tail(FileAt(IsGlimmer?"Glimmer.log":"Kickskii.log"));clearMarker=s.Substring(Math.Max(0,s.Length-160));}else console="";RefreshLog();});
         Bind("Chat",OpenChat);Bind("Import",ImportConfig);Bind("Export",ExportConfig);
         Bind("Original",()=>Process.Start(FileAt("bin/StrataLauncher.exe")));
         Bind("Device",()=>Tool("bin/strata-device.exe",""));Bind("Parity",()=>Tool("bin/tests/run_tests.bat",""));
@@ -123,7 +120,17 @@ partial class Manager {
         return "无法读取大页权限";
     }
     void ValidateAdvanced(){
+        if(IsGlimmer){Number("GlimmerContext",4096,524288,true);Number("GlimmerSlotCache",0,16384,true);
+            if(Value("GlimmerCpuFfn")!="auto")Number("GlimmerCpuFfn",0,78,true);
+            if(Value("LoraOn")=="开启")throw new Exception("Hybrid LoRA 仅适用于 Strata，请先关闭。");
+            if(Value("Host")!="127.0.0.1"&&Value("Host")!="localhost")throw new Exception("此后端当前仅支持本机监听。");
+            if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");return;}
         if(IsLlama){Number("LlamaContext",512,524288,true);Number("LlamaThreads",1,256,true);if(Value("LlamaGpuLayers")!="auto"&&Value("LlamaGpuLayers")!="all")Number("LlamaGpuLayers",0,1000,true);
+            Number("LlamaBatch",1,32768,true);Number("LlamaUbatch",1,Number("LlamaBatch",1,32768,true),true);Number("LlamaParallel",1,64,true);
+            if(Value("LlamaVision")!="off")Number("LlamaImageTokens",1,65536,true);
+            if(Value("LlamaSpecType")!="none"){double draft=Number("LlamaDraftMax",1,64,true);Number("LlamaDraftMin",0,draft,true);
+                Number("LlamaDraftThreads",1,256,true);Number("LlamaDraftPMin",0,1,false);
+                if(Value("LlamaDraftGpuLayers")!="auto"&&Value("LlamaDraftGpuLayers")!="all")Number("LlamaDraftGpuLayers",0,1000,true);}
             if(Value("LoraOn")=="开启")throw new Exception("Hybrid LoRA 仅适用于 Strata，请先关闭。");
             if(Value("Host")!="127.0.0.1"&&Value("Host")!="localhost")throw new Exception("llama.cpp 当前仅支持本机监听。");
             if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");return;}
@@ -156,6 +163,10 @@ partial class Manager {
     string Folder(){using(var d=new Forms.FolderBrowserDialog{SelectedPath=root})return d.ShowDialog()==Forms.DialogResult.OK?d.SelectedPath:null;}
     string Browse(string ext){var d=new Microsoft.Win32.OpenFileDialog{Filter=ext+"|*."+ext};return d.ShowDialog(w)==true?d.FileName:null;}
     void UpdateModel(){
+        if(IsGlimmer&&inputs.ContainsKey("GlimmerModel")){
+            string glimmerFile=Value("GlimmerModel");modelName=glimmerFile==""?"Muse-Glimmer":Path.GetFileNameWithoutExtension(glimmerFile);quant="GGUF";
+            Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=glimmerFile;return;
+        }
         if(inputs.ContainsKey("BackendKind")&&IsLlama&&inputs.ContainsKey("LlamaModel")){
             string llamaFile=Value("LlamaModel");modelName=llamaFile==""?"llama.cpp":Path.GetFileNameWithoutExtension(llamaFile);quant="GGUF";
             Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=llamaFile;return;
@@ -246,7 +257,7 @@ partial class Manager {
     }
     static Settings ReadConfig(string file){
         var data=Read<Obj>(file);
-        if(data.ContainsKey("KV"))return Read<Settings>(file);
+        if(data.ContainsKey("KV")||data.ContainsKey("BackendKind"))return Read<Settings>(file);
         if(data.ContainsKey("args")&&!data.ContainsKey("fields"))return ReadRun(data);
         var fields=data.ContainsKey("fields")?data["fields"] as Obj:data;
         if(fields==null||!fields.ContainsKey("kv"))throw new Exception("请选择 strata-hybrid 配置或原版 launcher_state.json。");
@@ -262,6 +273,27 @@ partial class Manager {
         return result;
     }
     static Settings ReadRun(Obj data){
+        if(V(data,"backend_kind")=="strata-glimmer"||V(data,"arch")=="muse-glimmer"){
+            var saved=Section(data,"strata_hybrid_settings");
+            if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));
+            var glimmer=new Settings{{"BackendKind","strata-glimmer"}};
+            var ga=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(Convert.ToString).ToList();
+            foreach(string pair in "model:GlimmerModel ctx:GlimmerContext capacity:GlimmerContext kv:GlimmerKV kv-swa:GlimmerSwaKV draft:GlimmerDraftModel draft-k:GlimmerDraftK mmproj:GlimmerProjector vision-mode:GlimmerVision suffix:GlimmerSuffix host-selector:GlimmerHostSelector cpu-ffn:GlimmerCpuFfn slot-cache-mib:GlimmerSlotCache".Split(' ')){
+                var keys=pair.Split(':');int i=ga.IndexOf("--"+keys[0]);if(i>=0&&i+1<ga.Count)glimmer[keys[1]]=ga[i+1];
+            }
+            glimmer["GlimmerDrafting"]=glimmer.ContainsKey("GlimmerDraftModel")?"dflash2":"off";
+            if(!glimmer.ContainsKey("GlimmerProjector"))glimmer["GlimmerVision"]="off";
+            else if(!glimmer.ContainsKey("GlimmerVision"))glimmer["GlimmerVision"]="auto";
+            foreach(string pair in "host:Host port:Port reasoning_effort:Effort reasoning_budget_tokens:Budget".Split(' ')){
+                var keys=pair.Split(':');if(data.ContainsKey(keys[0]))glimmer[keys[1]]=V(data,keys[0]);
+            }
+            if(!glimmer.ContainsKey("Effort")&&data.ContainsKey("effort"))glimmer["Effort"]=V(data,"effort");
+            if(glimmer.ContainsKey("Effort")&&glimmer["Effort"]=="off")glimmer["Effort"]="none";
+            var sampling=Section(data,"sampling");foreach(string key in new[]{"temperature","top_p","top_k","seed"})
+                if(sampling.ContainsKey(key))glimmer[key]=Convert.ToString(sampling[key],System.Globalization.CultureInfo.InvariantCulture);
+            var env=Section(data,"env");if(env.ContainsKey("STRATA_GLIMMER_PA_RDNA2"))glimmer["GlimmerRdna2Attention"]=V(env,"STRATA_GLIMMER_PA_RDNA2");
+            return glimmer;
+        }
         if(V(data,"backend_kind")=="llama.cpp"){
             var saved=Section(data,"strata_hybrid_settings");
             if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));

@@ -7,16 +7,28 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import argparse, hashlib, json, os, re, sys, zipfile
 
-VERSION = "1.5.0"
+VERSION = "1.6.0-preview.1"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj / "dist"
 backend = proj / "backend"
 exe = proj / "strata-hybrid.exe"
+BACKEND_ITEMS = ("bin", "runtime", "terminal", "llama", "glimmer", "Kickskii.json", "LICENSE", "launch.py",
+                 "lora_support.py", "llama_support.py", "glimmer_support.py", "expert-profile-40x256.bin")
+DOCUMENTS = ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md",
+             "THREE-ENGINES.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md")
 
 DEFAULT_SETTINGS = {
     "BackendKind": "strata", "LlamaModel": "", "LlamaContext": "8192", "LlamaThreads": "6",
     "LlamaGpuLayers": "auto", "LlamaKV": "f16", "LlamaMoeCache": "关闭", "RdnaPreset": "auto",
+    "LlamaFlash": "auto", "LlamaBatch": "2048", "LlamaUbatch": "512", "LlamaParallel": "1",
+    "LlamaVision": "off", "LlamaProjector": "", "LlamaImageTokens": "1024",
+    "LlamaSpecType": "none", "LlamaDraftModel": "", "LlamaDraftMax": "3", "LlamaDraftMin": "0",
+    "LlamaDraftGpuLayers": "auto", "LlamaDraftThreads": "6", "LlamaDraftPMin": "0", "LlamaDraftSampling": "greedy",
+    "GlimmerModel": "", "GlimmerContext": "8192", "GlimmerKV": "auto", "GlimmerSwaKV": "auto",
+    "GlimmerDrafting": "off", "GlimmerDraftModel": "", "GlimmerDraftK": "7", "GlimmerSuffix": "auto",
+    "GlimmerHostSelector": "auto", "GlimmerCpuFfn": "auto", "GlimmerVision": "off", "GlimmerProjector": "",
+    "GlimmerSlotCache": "0", "GlimmerRdna2Attention": "0",
     "Context": "262144", "Resident": "32768", "KV": "nvfp4", "Reserve": "1536",
     "Spec": "3", "Threshold": "0.5", "Effort": "high", "Budget": "0",
     "Vision": "开启", "Threads": "6", "Port": "8179",
@@ -76,6 +88,12 @@ def verify_backends():
     if llama.get('backend')!='hip' or llama.get('hip_sdk')!='7.2':raise ValueError('Release requires llama.cpp HIP 7.2')
     for name,digest in llama['files'].items():
         if hashlib.sha256((backend/'llama'/name).read_bytes()).hexdigest()!=digest:raise ValueError('llama.cpp hash mismatch: '+name)
+    glimmer=json.loads((backend/'glimmer/BUILD.json').read_text('utf8'))
+    if (glimmer.get('backend')!='hip' or glimmer.get('hip_sdk')!='7.2'
+            or set(glimmer.get('archs',[]))!={'gfx1030','gfx1031','gfx1032'}):
+        raise ValueError('Release requires three-architecture Glimmer HIP 7.2')
+    for name,digest in glimmer['files'].items():
+        if hashlib.sha256((backend/'glimmer'/name).read_bytes()).hexdigest()!=digest:raise ValueError('Glimmer hash mismatch: '+name)
 
 
 def main():
@@ -90,7 +108,7 @@ def main():
         parser.error(str(error))
     if not exe.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
-    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe"):
+    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe", "glimmer_support.py", "glimmer/strata-glimmer.exe"):
         if not (backend / need).is_file():
             sys.exit(f"backend incomplete: missing {need}")
     dist.mkdir(exist_ok=True)
@@ -104,7 +122,7 @@ def main():
             z.write(overrides.get(arc, path), arc)
             count += 1
         add(exe, "strata-hybrid.exe")
-        for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md"):
+        for doc in DOCUMENTS:
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
         for p in (proj / 'licenses').rglob('*'):
@@ -118,7 +136,7 @@ def main():
             if p.is_file() and p.suffix in (".py", ".cs", ".ps1"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
-        for item in ("bin", "runtime", "terminal", "llama", "Kickskii.json", "LICENSE", "launch.py", "lora_support.py", "llama_support.py", "expert-profile-40x256.bin"):
+        for item in BACKEND_ITEMS:
             path = backend / item
             if path.is_file():
                 add(path, "backend/" + item)

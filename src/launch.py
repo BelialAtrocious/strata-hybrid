@@ -119,10 +119,12 @@ def check_expert_engine(pack):
                                  'This pack requires the Hybrid mixed-expert engine; upstream 0.1.96 cannot read it'))
 
 def prepare(settings,export=None):
-    if settings.get('BackendKind','strata') not in ('strata','llama.cpp'):raise ValueError('Unknown inference backend')
-    if settings.get('BackendKind','strata')=='llama.cpp':
+    backend=settings.get('BackendKind','strata')
+    if backend not in ('strata','llama.cpp','strata-glimmer'):raise ValueError('Unknown inference backend')
+    if backend in ('llama.cpp','strata-glimmer'):
         sys.path.insert(0,str(root))
-        from llama_support import config,run
+        if backend=='llama.cpp':from llama_support import config,run
+        else:from glimmer_support import config,run
         cfg=config(root,settings)
         if export:write(export,json.dumps(cfg,ensure_ascii=False,indent=2))
         elif '--check' in sys.argv:print(json.dumps(cfg,ensure_ascii=False),flush=True)

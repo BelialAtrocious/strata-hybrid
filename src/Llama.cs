@@ -10,17 +10,53 @@ using Obj=System.Collections.Generic.Dictionary<string,object>;
 
 partial class Manager {
     bool IsLlama {get{return inputs.ContainsKey("BackendKind")&&Value("BackendKind")=="llama.cpp";}}
+    bool IsGlimmer {get{return inputs.ContainsKey("BackendKind")&&Value("BackendKind")=="strata-glimmer";}}
+    bool IsQwen {get{return !IsLlama&&!IsGlimmer;}}
+    string BackendTitle {get{return IsLlama?"llama.cpp":IsGlimmer?"strata-glimmer":"Strata / QWEN4";}}
+    void DirectEngineControls(){
+        group="LlamaOptions";
+        Field("LlamaContext","llama.cpp 上下文","8192");Field("LlamaThreads","CPU 线程","6");
+        Field("LlamaGpuLayers","GPU 层数 · auto / all / N","auto");
+        Field("LlamaKV","llama.cpp KV","f16","f32","f16","bf16","f8_e4m3","q8_0","q4_0","q4_1","iq4_nl","q5_0","q5_1");
+        Toggle("LlamaMoeCache","MoE 自动缓存");Field("LlamaFlash","Flash Attention","auto","auto","on","off");
+        Field("LlamaBatch","Batch tokens","2048");Field("LlamaUbatch","Microbatch tokens","512");Field("LlamaParallel","Parallel slots","1");
+        Field("LlamaVision","视觉设备","off","off","cpu","gpu");Field("LlamaImageTokens","图像 token 上限","1024");
+        group="LlamaSpecOptions";
+        Field("LlamaSpecType","投机解码","none","none","draft-mtp","draft-simple","draft-eagle3","draft-dflash","draft-dflash2","draft-dspark","draft-lilicorr","ngram-simple","ngram-map-k","ngram-map-k4v","ngram-mod","ngram-cache");
+        Field("LlamaDraftMax","草稿最大 tokens","3");Field("LlamaDraftMin","草稿最小 tokens","0");
+        Field("LlamaDraftGpuLayers","草稿 GPU 层数","auto");Field("LlamaDraftThreads","草稿 CPU 线程","6");
+        Field("LlamaDraftPMin","草稿最低概率","0");Field("LlamaDraftSampling","草稿采样","greedy","greedy","probabilistic");
+        group=null;
+        AddPath("LlamaModel","原始 GGUF · 第一片","LlamaPaths");AddPath("LlamaProjector","视觉 mmproj","LlamaPaths");AddPath("LlamaDraftModel","草稿 GGUF","LlamaSpecPaths");
+        ((TextBox)inputs["LlamaModel"]).TextChanged+=(s,e)=>UpdateModel();
+        group="GlimmerOptions";
+        Field("GlimmerContext","Glimmer 上下文","8192");Field("GlimmerKV","Glimmer KV","auto","auto","fp16","q8_0","q5_0","q4_0","q4_1","nvfp4");
+        Field("GlimmerSwaKV","滑窗 KV","auto","auto","fp16","q8_0");
+        Field("GlimmerDrafting","Glimmer 投机解码","off","off","dflash2");Field("GlimmerDraftK","DFlash2 草稿长度","7","4","7","8","15");
+        Field("GlimmerSuffix","Suffix lookahead","auto","auto","0","1");Field("GlimmerHostSelector","CPU 草稿选择器","auto","auto","0","1");
+        Field("GlimmerCpuFfn","CPU FFN 分组 · auto / N","auto");Field("GlimmerVision","Glimmer 视觉设备","off","off","auto","cpu","gpu");
+        Field("GlimmerSlotCache","Glimmer 会话缓存 MiB","0");Field("GlimmerRdna2Attention","RDNA2 dot2 attention · 实验","0","0","1");
+        group=null;
+        AddPath("GlimmerModel","Muse-Glimmer GGUF","GlimmerPaths");AddPath("GlimmerDraftModel","Glimmer DFlash2 GGUF","GlimmerPaths");AddPath("GlimmerProjector","Glimmer mmproj","GlimmerPaths");
+        ((TextBox)inputs["GlimmerModel"]).TextChanged+=(s,e)=>UpdateModel();
+    }
     void UpdateBackendUi(){
         if(!inputs.ContainsKey("LlamaModel")||!inputs.ContainsKey("PythonExe"))return;
         Get<Border>("LlamaCard").Visibility=IsLlama?Visibility.Visible:Visibility.Collapsed;
-        Get<Border>("LoraCard").Visibility=IsLlama?Visibility.Collapsed:Visibility.Visible;
+        Get<Border>("GlimmerCard").Visibility=IsGlimmer?Visibility.Visible:Visibility.Collapsed;
+        Get<Border>("LoraCard").Visibility=IsQwen?Visibility.Visible:Visibility.Collapsed;
         foreach(string key in flags.Concat(new[]{"Context","Resident","KV","Spec","Threshold","Vision","Threads","R","DR","MinB","Pin","Keep","Prefill","Cache","Slots","PromptCache","CacheEvery","CacheTail","CacheSpread","PleIo","LargePages","PleOn","MtpOn","DenseSame","ImageTokens","Pack","Native","Ple","Profile","MtpDir","Tokenizer","Projector","Reader","Deterministic","RdnaPreset"}))
-            if(inputs.ContainsKey(key))((FrameworkElement)inputs[key].Parent).IsEnabled=!IsLlama;
+            if(inputs.ContainsKey(key))((FrameworkElement)inputs[key].Parent).IsEnabled=IsQwen;
         Text("BackendHint").Text=IsLlama
             ?I18n.Translate("llama.cpp 直接读取原始 GGUF，无需 Pack。Strata 专用设置不生效；API 模型名为 strata-hybrid。")
+            :IsGlimmer?I18n.Translate("Glimmer 独立引擎，仅支持 Muse-Glimmer；使用专用 DFlash2 和视觉模型，不应用 QWEN4 预设。")
             :I18n.Translate("Strata 用于 QWEN4 MoE；保留 NVFP4、PLE、MTP 与混合专家支持。");
-        Btn("Fast").IsEnabled=Btn("Strict").IsEnabled=Btn("Neutral").IsEnabled=!IsLlama;
-        if(!IsLlama&&Value("RdnaPreset")!="auto")foreach(string key in flags.Concat(new[]{"R","DR","MinB"}))((FrameworkElement)inputs[key].Parent).IsEnabled=false;
+        Btn("Fast").IsEnabled=Btn("Strict").IsEnabled=Btn("Neutral").IsEnabled=IsQwen;
+        if(IsQwen&&Value("RdnaPreset")!="auto")foreach(string key in flags.Concat(new[]{"R","DR","MinB"}))((FrameworkElement)inputs[key].Parent).IsEnabled=false;
+    }
+    void RenderGlimmer(Obj m){
+        Render(m);
+        Text("HardwareStats").Text="strata-glimmer · HIP 7.2\n"+I18n.Translate("独立的稠密模型引擎；QWEN4 专家缓存和 rocBLAS 标定不适用。")+"\n"+I18n.Translate("未采集")+" = —";
     }
     static string HttpText(string url){
         var req=(HttpWebRequest)WebRequest.Create(url);req.Proxy=null;req.Timeout=1800;req.ReadWriteTimeout=1800;

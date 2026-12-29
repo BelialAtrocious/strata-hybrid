@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 
 spec = importlib.util.spec_from_file_location(
@@ -52,13 +54,55 @@ class ReleaseTests(unittest.TestCase):
 
     def test_keeps_runtime_and_licenses(self):
         for name in ("bin/strata.exe", "bin/tests/run_tests.bat", "runtime/python.exe",
-                     "terminal/serve/server.py", "terminal/LICENSE"):
+                      "terminal/serve/server.py", "terminal/LICENSE", "glimmer/strata-glimmer.exe",
+                      "glimmer/terminal/serve/server.py", "glimmer/notices/MIT.txt", "glimmer/licenses/hip-7.2/LICENSE"):
             self.assertTrue(release.include(Path(name)))
 
     def test_default_paths_are_portable(self):
         for name in ("Pack", "Native", "Ple", "Profile", "MtpDir",
-                     "Tokenizer", "Projector", "Reader", "PythonExe"):
+                      "Tokenizer", "Projector", "Reader", "PythonExe", "LlamaModel", "LlamaDraftModel", "LlamaProjector",
+                      "GlimmerModel", "GlimmerDraftModel", "GlimmerProjector"):
             self.assertEqual(release.DEFAULT_SETTINGS[name], "")
+
+    def test_three_backend_manifests_reject_changed_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            for folder,binary in [('bin','strata.exe'),('llama','llama-server.exe'),('glimmer','strata-glimmer.exe')]:
+                local=root/folder;local.mkdir();(local/binary).write_bytes(b'engine')
+                hashes={binary:hashlib.sha256(b'engine').hexdigest()}
+                info=({'hybrid_mixed_experts':True,'sha256':hashes} if folder=='bin' else
+                      {'backend':'hip','hip_sdk':'7.2','archs':['gfx1030','gfx1031','gfx1032'],'files':hashes})
+                (local/'BUILD.json').write_text(json.dumps(info),'utf8')
+            with patch.object(release,'backend',root):
+                release.verify_backends()
+                (root/'glimmer/strata-glimmer.exe').write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError,'Glimmer hash mismatch'):release.verify_backends()
+                (root/'glimmer/strata-glimmer.exe').write_bytes(b'engine')
+                info['hip_sdk']='7.1';(root/'glimmer/BUILD.json').write_text(json.dumps(info),'utf8')
+                with self.assertRaisesRegex(ValueError,'Glimmer HIP 7.2'):release.verify_backends()
+
+    def test_archive_allowlist_excludes_all_engine_local_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);backend=root/'backend';src=root/'src';dist=root/'dist'
+            for folder in (backend,src,root/'engine-patches',root/'licenses',root/'tests'):folder.mkdir()
+            for name in (*release.DOCUMENTS,'README.md','strata-hybrid.exe'):(root/name).write_text('fixture','utf8')
+            required=('bin/strata.exe','runtime/python.exe','terminal/serve/server.py','launch.py','lora_support.py',
+                      'llama_support.py','llama/llama-server.exe','glimmer_support.py','glimmer/strata-glimmer.exe',
+                      'glimmer/terminal/serve/server.py','glimmer/BUILD.json','glimmer/LICENSE')
+            local=('manager.json','run.json','run.shared-settings.json','run.glimmer.json','run.glimmer.shared-settings.json',
+                   'glimmer-cache/tokenizer/tokenizer.json','lora-cache/adapter.bin','Glimmer.log','Kickskii.log',
+                   'glimmer/terminal/__pycache__/server.pyc','glimmer/terminal/tests/test_server.py','glimmer/model.gguf')
+            for name in (*required,*local):
+                path=backend/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('local-data','utf8')
+            with patch.multiple(release,proj=root,src=src,dist=dist,backend=backend,exe=root/'strata-hybrid.exe'),\
+                    patch.object(release,'verify_backends'),patch.object(release.sys,'argv',['release.py']):
+                release.main()
+            with zipfile.ZipFile(dist/('strata-hybrid-'+release.VERSION+'.zip')) as archive:
+                names=set(archive.namelist())
+                for name in required:self.assertIn('backend/'+name,names)
+                for name in local:
+                    if name!='manager.json':self.assertNotIn('backend/'+name,names)
+                self.assertEqual(json.loads(archive.read('backend/manager.json')),release.DEFAULT_SETTINGS)
 
 
 if __name__ == "__main__":
