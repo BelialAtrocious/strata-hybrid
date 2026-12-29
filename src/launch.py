@@ -73,7 +73,61 @@ def convert(src,out):
     write(out/'model.json',json.dumps(files,indent=2))
     write(out/'source.txt',str(src))
 
+def rdna2_options(settings, cfg):
+    if settings['KV'].lower()=='int8':
+        raise ValueError(message('此 RDNA2 版本不支持 INT8 KV，请改用 nvfp4','INT8 KV is unsupported on this RDNA2 build; select nvfp4'))
+    effort=settings['Effort']
+    # 0.1.96 maps the bare family ID to Compact (.strata) before checking --native.
+    if str(cfg.get('model_name','')).lower()=='qwen4-35b-a3b':
+        cfg['aliases']=['Qwen4-35B-A3B','qwen4-35b-a3b']
+        cfg['model_name']='qwen4-35b-a3b-gguf'
+    cfg.update(arch='qwen4exp_q4_lite',backend='hip',drafting='off',gpu=0,hip_ordinal=0,
+               effort='off' if effort=='none' else effort,thinking='off' if effort=='none' else 'on')
+    context=int(settings['Context'])
+    if context>262144:
+        cfg['args'].extend(['--rope-scaling','yarn','--rope-scale',f'{context/262144:.2f}',
+                            '--yarn-orig-ctx','262144'])
+    cfg['env']={'STRATA_ROUTE_TAIL_SKIP':'0','STRATA_VERIFY_ASYNC_LAUNCH':'0',
+                'STRATA_ATTN_V3':'0','STRATA_PREFILL_LAYER_MAJOR':'1','STRATA_LM_HIP':'1'}
+
+def rdna2_preset(settings,env):
+    mode=settings.get('RdnaPreset','auto')
+    if mode not in ('auto','fast','strict'):raise ValueError('Invalid RDNA2 preset')
+    if mode=='auto':return
+    fast=mode=='fast'
+    env.update(STRATA_GFX103_DEFAULTS='1',STRATA_PREFILL_MMQ='1',STRATA_LM_HIP='1',
+               STRATA_HIP_PROMPT_F16='1',STRATA_GFX103_FAST_DEFAULTS=str(int(fast)),
+               STRATA_EXP_MODE='8' if fast else '0',STRATA_EXP_IQ2S=str(int(fast)),
+               STRATA_EXP_DOWN_EXPDEC='2' if fast else '0',STRATA_EXPDEC=str(int(fast)),
+               STRATA_EXPDEC_DOWN=str(int(fast)),STRATA_MTP_HEAD_PROXY=str(int(fast)))
+    for name in ('DENSE_I8','DENSE_I8_UPMIX','DENSE_I8_F32O'):env['STRATA_'+name]=str(int(fast))
+    for name in ('ROUTE_WIN','HC_Q8','TSUM','CVEC_FUSE','DEQUANT_WIDE','PF_NOWIDEN','GR_Q32_G',
+                 'HC_UPMIX16','TOPK_AUTO','SELECT_SIMT','VERIFY_DEVICE_HITS','MMVQ_SET','IDX_PAIR',
+                 'NODE_FUSE','QSA_FUSE_GATE_Q8','QSA_GATE_Q8','HEAD_SAMPLE','MTP_HIP_PRIO','MMQ_KQ',
+                 'KV_PREFETCH','PREFILL_ROUTED_STREAM'):env['STRATA_'+name]='1'
+    env.update(STRATA_PF_IQ_TJ='20',STRATA_PF_NL_TJ='20',STRATA_HC_DOWNSK='8',STRATA_MTP_MULTI_COPY='2')
+
+def check_expert_engine(pack):
+    index=pack/'native_experts.txt'
+    if not index.is_file():return
+    with index.open(encoding='utf-8-sig') as stream:
+        header=stream.readline()
+    if not header.startswith(('# strata native experts v7:', '# strata native experts v6: layer g_type u_type d_type ')):return
+    info=root/'bin/BUILD.json'
+    if not info.is_file() or not json.loads(load(info)).get('hybrid_mixed_experts',False):
+        raise ValueError(message('此 Pack 需要带混合专家补丁的 Hybrid 引擎，上游原版 0.1.96 无法读取',
+                                 'This pack requires the Hybrid mixed-expert engine; upstream 0.1.96 cannot read it'))
+
 def prepare(settings,export=None):
+    if settings.get('BackendKind','strata') not in ('strata','llama.cpp'):raise ValueError('Unknown inference backend')
+    if settings.get('BackendKind','strata')=='llama.cpp':
+        sys.path.insert(0,str(root))
+        from llama_support import config,run
+        cfg=config(root,settings)
+        if export:write(export,json.dumps(cfg,ensure_ascii=False,indent=2))
+        elif '--check' in sys.argv:print(json.dumps(cfg,ensure_ascii=False),flush=True)
+        else:run(cfg)
+        return
     def enabled(key,default='关闭'):return settings.get(key,default)=='开启'
     def require(path):
         if not Path(path).is_file():raise FileNotFoundError(str(path))
@@ -88,8 +142,9 @@ def prepare(settings,export=None):
     host=settings.get('Host','127.0.0.1')
     if not export:
         with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
-            s.bind((host,port))
+            s.settimeout(1)
+            if s.connect_ex(('127.0.0.1' if host in ('0.0.0.0','localhost') else host,port))==0:
+                raise OSError(message('服务端口已被占用','The service port is already in use'))
     cfg=json.loads(load('Kickskii.json').replace('@root',json.dumps(str(root))[1:-1]).replace('@model',json.dumps(str(model))[1:-1]))
     cfg.update(port=port,reasoning_effort=settings['Effort'],reasoning_budget_tokens=int(settings['Budget']))
     cfg['host']=host
@@ -97,8 +152,10 @@ def prepare(settings,export=None):
     if not bundled and pack==root/'pack':raise ValueError(message('请选择与 Native 匹配的独立 Pack 目录','Select a separate Pack folder matching Native'))
     tok=path('Tokenizer',pack/'tokenizer');require(tok/'tokenizer.json');cfg['tokenizer']=str(tok)
     args=cfg['args']=[]
+    rdna2_options(settings,cfg)
     def add(flag,*values):args.extend(['--'+flag,*map(str,values)])
     source_pack=pack
+    check_expert_engine(pack)
     pack,dense,lora=lora_paths(settings,native,pack,create='--check' not in sys.argv)
     if lora:
         print('LoRA: '+json.dumps({k:v for k,v in lora.items() if k!='targets'},ensure_ascii=False),flush=True)
@@ -122,7 +179,11 @@ def prepare(settings,export=None):
     args.extend(cache_arguments(settings))
     if enabled('MtpOn','开启') and int(settings['Spec'])>0:
         mtp=path('MtpDir',native.parent/'mtp-rt-blk40');require(mtp/'experts.bin');require(mtp/'dense.bin')
-        add('mtp',mtp);add('spec',settings['Spec']);add('spec-min-p',settings['Threshold'])
+        cfg.update(qwen4_mtp=str(mtp),qwen4_mtp_mode='on',qwen4_mtp_spec=int(settings['Spec']),
+                   qwen4_mtp_min_p=float(settings['Threshold']))
+    else:
+        cfg['qwen4_mtp_mode']='off'
+        add('spec',2)  # Native packs require a verification window even without a drafter.
     if enabled('Deterministic'):add('deterministic')
     if not vision:cfg.pop('vision')
     else:
@@ -132,15 +193,15 @@ def prepare(settings,export=None):
         proj=path('Projector',cfg['vision']['mmproj']);require(reader);require(proj)
         cfg['vision'].update(threads=int(settings['Threads']),exe=str(reader),gpu=hip,mmproj=str(proj),model=str(native),max_tokens=int(settings.get('ImageTokens',1024)))
         add('vision')
-    env={'STRATA_ROUTE_TAIL_SKIP':'0'}
+    env=cfg['env']
     if any((root/'bin').glob('*-rocblas-*.txt')):env['STRATA_ROCBLAS_TUNING']=str(root/'bin')
-    for key,names in {'Experimental':'GFX103X_EXPERIMENTAL','Mmq':'PREFILL_MMQ','Dense':'DENSE_I8 DENSE_I8_UPMIX DENSE_I8_F32O','Proven':'ROUTE_WIN HC_Q8 TSUM CVEC_FUSE','Expdec':'EXPDEC','Down':'EXPDEC_DOWN','Proxy':'MTP_HEAD_PROXY','StreamOff':'SH_STREAM'}.items():
+    for key,names in {'Experimental':'GFX103_DEFAULTS GFX103_FAST_DEFAULTS','Mmq':'PREFILL_MMQ','Dense':'DENSE_I8 DENSE_I8_UPMIX DENSE_I8_F32O','Proven':'ROUTE_WIN HC_Q8 TSUM CVEC_FUSE','Expdec':'EXPDEC','Down':'EXPDEC_DOWN','Proxy':'MTP_HEAD_PROXY','StreamOff':'SH_STREAM'}.items():
         if settings.get(key,'自动')=='自动':continue
         for name in names.split():env['STRATA_'+name]=str(int(enabled(key)!=(key=='StreamOff')))
         if key=='Experimental':env['STRATA_NO_WAVE32_PATTN']=str(int(not enabled(key)))
     for key,name in {'R':'EXPDEC_R','DR':'EXPDEC_DR','MinB':'EXPDEC_MINB','Keep':'RAM_KEEP_GIB','Pin':'ARENA_PIN_GIB'}.items():
         if settings.get(key,'auto')!='auto':env['STRATA_'+name]=settings[key]
-    cfg['env']=env
+    rdna2_preset(settings,env)
     if bundled and files:
         for file,size in files.items():
             if file.startswith('mmproj') and (not vision or settings.get('Projector')):continue
@@ -170,8 +231,11 @@ def update_index(files,model):
     rows=[s.split() for s in raw if not s.startswith('#')]
     header=next((s for s in raw if s.startswith('# strata native experts v')),'# strata native experts v3')
     version=re.match(r'# strata native experts v(\d+)',header)
-    if version and int(version[1]) not in (2,3,4,5,6):raise ValueError(message('专家索引版本不支持','Unsupported expert index version'))
-    fields=9 if version and int(version[1])==6 else 8
+    v=int(version[1]) if version else 3
+    if v==6 and 'v6: layer g_type u_type d_type ' not in header:
+        raise ValueError(message('不能改写 Q4S 专家索引','Cannot rewrite a Q4S expert index'))
+    if v not in (2,3,4,5,6,7):raise ValueError(message('专家索引版本不支持','Unsupported expert index version'))
+    fields=9 if v in (6,7) else 8
     if len(rows)!=40 or any(len(r) not in (fields,fields+1) or int(r[0])!=i for i,r in enumerate(rows)):raise ValueError(message('专家索引错误','Invalid expert index'))
     if all(len(r)==fields for r in rows):
         # 专家直接读自 --native（trunk40 视图）的绝对偏移，无需附加原始分片路径
@@ -197,4 +261,5 @@ if __name__=='__main__':
         pack=Path(settings.get('Pack') or native.parent/'pack').resolve()
         print(json.dumps(lora_paths(settings,native,pack,False)[2],ensure_ascii=False,indent=2),flush=True)
     elif '--export' in sys.argv:prepare(json.loads(load(sys.argv[2])),sys.argv[3])
+    elif '--settings' in sys.argv:prepare(json.loads(load(sys.argv[sys.argv.index('--settings')+1])))
     else:prepare(json.loads(load('manager.json')))

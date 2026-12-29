@@ -34,7 +34,7 @@ Setup checks runtime files, generates a matching rocBLAS tuning table, requests 
 
 ## Inference and settings
 
-- KV formats: `nvfp4`, `q4_0`, `k8v4`, `int8`, `fp16`, `fp8`. Context limit: 524288 tokens. Model quantization and KV format are separate settings.
+- KV formats: `nvfp4` (recommended), `q4_0`, `k8v4`, `fp16`, `fp8`. RDNA2 0.1.96 disables INT8 KV under WDDM. YaRN is automatic above 262144 tokens, up to 524288. Model quantization and KV format are separate settings.
 - Fast / Strict presets keep your context and VRAM budgets, but apply their kernel settings and NVFP4. Auto leaves kernel selection to the engine.
 - Thinking budget `0` uses backend management. Client reasoning settings take priority over the backend default.
 - Saving sampling settings while the service is ready affects subsequent requests. Other launch settings require stopping and restarting the service.

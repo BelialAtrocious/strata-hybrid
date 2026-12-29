@@ -1,5 +1,7 @@
 # 混合专家量化支持（v1.4.1）
 
+> **0.1.96 开发版**：新补丁改写 v7，旧 Hybrid v6 通过列名识别，避免与上游 Q4S v6 混淆。上游预编译包不含该补丁。新补丁尚未编译或实机验证，构建步骤见 [engine-patches](engine-patches/README.md)。以下为 1.4.1 历史记录，旧补丁请使用该版本的源码。
+
 Ora 3.5bpw 的 40 个 Qwen4-35B-A3B 主干层中，19 层的 gate/up 使用不同量化类型。旧版打包工具和引擎仅记录一个 gate/up 类型，因而在 `pack` 阶段拒绝。
 
 本补丁参考 PolyStrata 的独立 `u_type`、矩阵大小和步长设计，移植到原 Kickskii RDNA2 引擎，**不替换为 PolyStrata 后端，不重新量化或改写原始专家权重**。NVFP4 KV、PLE、内置 MTP、原有管理器与 LoRA 路径保持。

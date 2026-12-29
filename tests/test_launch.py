@@ -15,6 +15,69 @@ os.chdir(cwd)
 
 
 class CacheSettingsTests(unittest.TestCase):
+    def test_hotfix_strict_preserves_exact_prefill(self):
+        env={}
+        launch.rdna2_preset({'RdnaPreset':'strict'},env)
+        for key in ('GFX103_DEFAULTS','PREFILL_MMQ','LM_HIP','HIP_PROMPT_F16'):
+            self.assertEqual(env['STRATA_'+key],'1')
+        for key in ('GFX103_FAST_DEFAULTS','EXP_MODE','EXP_IQ2S','EXP_DOWN_EXPDEC','EXPDEC','EXPDEC_DOWN','DENSE_I8','MTP_HEAD_PROXY'):
+            self.assertEqual(env['STRATA_'+key],'0')
+        launch.rdna2_preset({'RdnaPreset':'fast'},env)
+        self.assertEqual(env['STRATA_EXP_MODE'],'8')
+        self.assertEqual(env['STRATA_EXP_DOWN_EXPDEC'],'2')
+    def test_rdna2_options(self):
+        cfg={'args':[]}
+        launch.rdna2_options(dict(Context='262144', KV='nvfp4', Effort='none'), cfg)
+        self.assertEqual(cfg['args'], [])
+        self.assertEqual(cfg['thinking'], 'off')
+        self.assertEqual(cfg['env']['STRATA_VERIFY_ASYNC_LAUNCH'], '0')
+        self.assertEqual(cfg['env']['STRATA_ATTN_V3'], '0')
+        launch.rdna2_options(dict(Context='524288', KV='nvfp4', Effort='high'), cfg)
+        self.assertEqual(cfg['args'], ['--rope-scaling','yarn','--rope-scale','2.00','--yarn-orig-ctx','262144'])
+        with self.assertRaises(ValueError):
+            launch.rdna2_options(dict(KV='int8'), cfg)
+
+    def test_export_and_upstream_mtp_arguments_without_engine(self):
+        import sys
+        backend=PROJECT/'backend'
+        self.enterContext(patch.object(sys, 'path', [str(PROJECT/'src'),str(backend/'terminal'),*sys.path]))
+        from release import DEFAULT_SETTINGS
+        from serve import qwen4_kind
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launch,'root',backend):
+            base=Path(tmp)
+            for rel in ['trunk.gguf','pack/dense.bin','pack/index.txt','pack/tokenizer/tokenizer.json',
+                        'mtp-rt-blk40/dense.bin','mtp-rt-blk40/experts.bin']:
+                file=base/rel;file.parent.mkdir(parents=True,exist_ok=True);file.touch()
+            settings=dict(DEFAULT_SETTINGS, Model=tmp,Native=str(base/'trunk.gguf'),Vision='关闭',PleOn='关闭',
+                          Spec='4',Threshold='0.35',Experimental='开启')
+            before=Path.cwd()
+            try:
+                os.chdir(backend)
+                with patch.object(qwen4_kind,'probe',side_effect=AssertionError):
+                    for mode in ['开启','关闭']:
+                        out=base/'config.json'
+                        launch.prepare(dict(settings,MtpOn=mode),out)
+                        cfg=json.loads(out.read_text('utf8'))
+                        self.assertIn('qwen4-35b-a3b',cfg['aliases'])
+                        self.assertEqual(cfg['env']['STRATA_GFX103_FAST_DEFAULTS'],'1')
+                        args=qwen4_kind.extra_args(cfg,cfg['args'],exe=None,announce=False)
+                        self.assertEqual(args.count('--mtp'),int(mode=='开启'))
+                        self.assertEqual(args.count('--spec'),1)
+                        self.assertEqual(args[args.index('--spec')+1],'4' if mode=='开启' else '2')
+                        if mode=='开启':self.assertEqual(args[args.index('--spec-min-p')+1],'0.35')
+            finally:os.chdir(before)
+
+    def test_mixed_v7_and_upstream_q4s_are_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launch,'root',Path(tmp)):
+            root=Path(tmp); (root/'pack').mkdir(); (root/'bin').mkdir()
+            (root/'bin/BUILD.json').write_text(json.dumps({'sha256':{'strata.exe':'d4676ced79daf2fbca9089fa3f8d4a36dd9347946698c56ae237baca36db7d03'}}))
+            index=root/'pack/native_experts.txt'
+            for version in (6,7):
+                index.write_text(f'# strata native experts v{version}: layer g_type u_type d_type offset blob_bytes\n')
+                with self.assertRaises(ValueError):launch.check_expert_engine(root/'pack')
+            index.write_text('# strata native experts v6: Q4S\nsk 0 0\n')
+            launch.check_expert_engine(root/'pack')
+
     def test_mixed_v6_index_is_not_rewritten_as_legacy_v3(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'pack').mkdir()

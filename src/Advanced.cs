@@ -59,6 +59,10 @@ partial class Manager {
     void SetValue(string key,string value){var c=inputs[key];if(c is ComboBox)((ComboBox)c).SelectedItem=value;else ((TextBox)c).Text=value;}
     void Toggle(string key,string title,string initial="关闭"){Field(key,title,initial,"开启","关闭");}
     void AdvancedControls(){
+        group="LlamaOptions";Field("LlamaContext","llama.cpp 上下文","8192");Field("LlamaThreads","CPU 线程","6");
+        Field("LlamaGpuLayers","GPU 层数 · auto / all / N","auto");Field("LlamaKV","llama.cpp KV","f16","f16","q8_0","q4_0");Toggle("LlamaMoeCache","MoE 自动缓存");
+        group=null;AddPath("LlamaModel","原始 GGUF · 第一片","LlamaPaths");
+        ((TextBox)inputs["LlamaModel"]).TextChanged+=(s,e)=>UpdateModel();
         group="LoraOptions";Toggle("LoraOn","启用 LoRA");Field("LoraScale","LoRA 强度","1");
         group=null;
         inputs["LoraPath"]=Box("LoraPath");defaults["LoraPath"]="";
@@ -119,6 +123,10 @@ partial class Manager {
         return "无法读取大页权限";
     }
     void ValidateAdvanced(){
+        if(IsLlama){Number("LlamaContext",512,524288,true);Number("LlamaThreads",1,256,true);if(Value("LlamaGpuLayers")!="auto"&&Value("LlamaGpuLayers")!="all")Number("LlamaGpuLayers",0,1000,true);
+            if(Value("LoraOn")=="开启")throw new Exception("Hybrid LoRA 仅适用于 Strata，请先关闭。");
+            if(Value("Host")!="127.0.0.1"&&Value("Host")!="localhost")throw new Exception("llama.cpp 当前仅支持本机监听。");
+            if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");return;}
         IPAddress addr;string host=Value("Host");
         if(host!="localhost"&&(!IPAddress.TryParse(host,out addr)||addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork))throw new Exception("监听地址应为 IPv4 地址或 localhost。");
         foreach(var key in new[]{"R","DR","MinB","Pin","Keep","Prefill"})if(Value(key)!="auto")Number(key,key=="Prefill"?512:key=="Pin"||key=="Keep"?0:1,key=="Prefill"?16384:key=="MinB"?16:key=="R"||key=="DR"?8:64,true);
@@ -137,17 +145,21 @@ partial class Manager {
         return new[]{opt,opt,opt,"开启","开启","开启",opt,"开启",mode==1?"2":"1","4",mode==1?"2":"4"};
     }
     string[] Tunables(){return flags.Concat(new[]{"R","DR","MinB"}).ToArray();}
-    void Preset(int mode){var keys=Tunables();var vals=PresetValues(mode);for(int i=0;i<keys.Length;i++)SetValue(keys[i],vals[i]);if(mode!=0)SetValue("KV","nvfp4");UpdatePreset();}
-    void UpdatePreset(){var v=Tunables().Select(Value).ToArray();Text("Preset").Text=PresetValues(0).SequenceEqual(v)?"引擎默认":Value("KV")=="nvfp4"&&PresetValues(1).SequenceEqual(v)?"Fast":Value("KV")=="nvfp4"&&PresetValues(2).SequenceEqual(v)?"Strict":"Custom · 自定义";}
-    void AddPath(string key,string label){
+    void Preset(int mode){foreach(var key in Tunables())SetValue(key,key=="R"||key=="DR"||key=="MinB"?"auto":"自动");SetValue("RdnaPreset",mode==1?"fast":mode==2?"strict":"auto");if(mode!=0)SetValue("KV","nvfp4");UpdatePreset();}
+    void UpdatePreset(){if(!inputs.ContainsKey("RdnaPreset"))return;string preset=Value("RdnaPreset");var v=Tunables().Select(Value).ToArray();Text("Preset").Text=preset=="fast"?"Fast":preset=="strict"?"Strict":PresetValues(0).SequenceEqual(v)?"引擎默认":"Custom · 自定义";}
+    void AddPath(string key,string label,string panel="Paths"){
         var row=new DockPanel{Margin=new Thickness(0,0,0,8)};var b=new Button{Content="浏览…"};DockPanel.SetDock(b,Dock.Right);row.Children.Add(b);
         row.Children.Add(new TextBlock{Width=120,Text=label,VerticalAlignment=VerticalAlignment.Center});
-        var box=new TextBox{Name=key};row.Children.Add(box);inputs[key]=box;defaults[key]="";Get<StackPanel>("Paths").Children.Add(row);
+        var box=new TextBox{Name=key};row.Children.Add(box);inputs[key]=box;defaults[key]="";Get<StackPanel>(panel).Children.Add(row);
         b.Click+=(s,e)=>Guard(()=>{bool folder=key=="Pack"||key=="MtpDir"||key=="Tokenizer";string chosen=folder?Folder():Browse(key=="PythonExe"||key=="Reader"?"exe":key=="Profile"?"bin":"gguf");if(chosen!=null)box.Text=chosen;});
     }
     string Folder(){using(var d=new Forms.FolderBrowserDialog{SelectedPath=root})return d.ShowDialog()==Forms.DialogResult.OK?d.SelectedPath:null;}
     string Browse(string ext){var d=new Microsoft.Win32.OpenFileDialog{Filter=ext+"|*."+ext};return d.ShowDialog(w)==true?d.FileName:null;}
     void UpdateModel(){
+        if(inputs.ContainsKey("BackendKind")&&IsLlama&&inputs.ContainsKey("LlamaModel")){
+            string llamaFile=Value("LlamaModel");modelName=llamaFile==""?"llama.cpp":Path.GetFileNameWithoutExtension(llamaFile);quant="GGUF";
+            Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=llamaFile;return;
+        }
         if(root==""||!inputs.ContainsKey("Native"))return;
         string native=Value("Native");if(native==""||native.Equals(FileAt("dense40-gsq3xxs.gguf"),StringComparison.OrdinalIgnoreCase)){Identify(root);return;}
         if(!File.Exists(native)){Text("Quant").Text=I18n.Translate("待确认");Text("ModelTitle").Text=modelName+"   /   "+Text("Quant").Text;Text("ModelFile").Text="Native   "+native;return;}
@@ -250,6 +262,11 @@ partial class Manager {
         return result;
     }
     static Settings ReadRun(Obj data){
+        if(V(data,"backend_kind")=="llama.cpp"){
+            var saved=Section(data,"strata_hybrid_settings");
+            if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));
+            return new Settings{{"BackendKind","llama.cpp"},{"LlamaModel",V(data,"model")},{"LlamaContext",V(data,"context")}};
+        }
         var result=new Settings();
         var args=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(x=>Convert.ToString(x)).ToList();
         foreach(var pair in "pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile mtp:MtpDir spec:Spec spec-min-p:Threshold kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots prompt-cache:PromptCache prompt-cache-every:CacheEvery".Split(' ')){
@@ -258,14 +275,15 @@ partial class Manager {
         if(result.ContainsKey("Slots")&&result["Slots"]=="0")result.Remove("Slots");
         result["DenseSame"]=args.Contains("--native-dense-gguf")?"开启":"关闭";
         result["PleOn"]=args.Contains("--no-ple")?"关闭":"开启";
-        result["MtpOn"]=args.Contains("--mtp")?"开启":"关闭";
+        if(data.ContainsKey("qwen4_mtp"))result["MtpDir"]=V(data,"qwen4_mtp");
+        result["MtpOn"]=result.ContainsKey("MtpDir") && result["MtpDir"]!="" && V(data,"qwen4_mtp_mode")!="off"?"开启":"关闭";
         result["Deterministic"]=args.Contains("--deterministic")?"开启":"关闭";
         result["CacheTail"]=args.Contains("--prompt-cache-tail")?"开启":"关闭";
         result["CacheSpread"]=args.Contains("--prompt-cache-spread")?"开启":"关闭";
         result["Vision"]="关闭";
         foreach(string name in new[]{"root","env","vision"}){
             Obj src=name=="root"?data:data.ContainsKey(name)?data[name] as Obj:null;if(src==null)continue;
-            string map=name=="root"?"tokenizer:Tokenizer host:Host port:Port effort:Effort reasoning_effort:Effort reasoning_budget_tokens:Budget open_browser:Browser":name=="vision"?"mmproj:Projector exe:Reader threads:Threads max_tokens:ImageTokens":"EXPDEC_R:R EXPDEC_DR:DR EXPDEC_MINB:MinB RAM_KEEP_GIB:Keep ARENA_PIN_GIB:Pin GFX103X_EXPERIMENTAL:Experimental PREFILL_MMQ:Mmq DENSE_I8:Dense ROUTE_WIN:Proven EXPDEC:Expdec EXPDEC_DOWN:Down MTP_HEAD_PROXY:Proxy SH_STREAM:StreamOff";
+            string map=name=="root"?"tokenizer:Tokenizer host:Host port:Port effort:Effort reasoning_effort:Effort reasoning_budget_tokens:Budget open_browser:Browser qwen4_mtp_spec:Spec qwen4_mtp_min_p:Threshold":name=="vision"?"mmproj:Projector exe:Reader threads:Threads max_tokens:ImageTokens":"EXPDEC_R:R EXPDEC_DR:DR EXPDEC_MINB:MinB RAM_KEEP_GIB:Keep ARENA_PIN_GIB:Pin GFX103X_EXPERIMENTAL:Experimental GFX103_DEFAULTS:Experimental PREFILL_MMQ:Mmq DENSE_I8:Dense ROUTE_WIN:Proven EXPDEC:Expdec EXPDEC_DOWN:Down MTP_HEAD_PROXY:Proxy SH_STREAM:StreamOff";
             if(name=="vision")result["Vision"]=src.ContainsKey("gpu")&&Equals(src["gpu"],true)?"HIP":"开启";
             foreach(var pair in map.Split(' ')){
                 var keys=pair.Split(':');object val;if(!src.TryGetValue((name=="env"?"STRATA_":"")+keys[0],out val)||val==null)continue;
@@ -288,7 +306,7 @@ partial class Manager {
         Apply(cfg);if(cfg.ContainsKey("Model"))Box("Model").Text=cfg["Model"];SelectPage(0);Message("已载入配置，保存后生效。");
     }
     void ExportConfig(){
-        var d=new Microsoft.Win32.SaveFileDialog{Filter=I18n.Translate("管理器配置|*.json|Strata 引擎配置 (launch_fork.bat)|*.json"),FileName="strata-hybrid.json"};
+        var d=new Microsoft.Win32.SaveFileDialog{Filter=I18n.Translate("管理器配置|*.json|后端运行配置|*.json"),FileName="strata-hybrid.json"};
         if(d.ShowDialog(w)!=true)return;
         var cfg=inputs.Keys.ToDictionary(k=>k,k=>Value(k));cfg["Model"]=Box("Model").Text;
         if(d.FilterIndex==1){Write(d.FileName,Json(cfg));Message("已导出配置。");return;}

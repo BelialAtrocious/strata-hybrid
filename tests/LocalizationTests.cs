@@ -11,13 +11,62 @@ using Obj=System.Collections.Generic.Dictionary<string,object>;
 
 class LocalizationTests {
     [STAThread] static int Main(string[] args){
+        if(args.Length==3&&args[0]=="--backend-smoke"){
+            try{Manager.TestBackendProcess(args[1],args[2]);Console.WriteLine("WPF backend lifecycle passed.");return 0;}
+            catch(Exception e){Console.Error.WriteLine(e);return 1;}
+        }
         try{Manager.TestLocalization(args.Length>0?args[0]:null,args.Length>1?args[1]:null);Console.WriteLine("Localization and monitor tests passed.");return 0;}
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
 partial class Manager {
+    internal static void TestBackendProcess(string backend,string config){
+        var savedLocation=File.Exists(location)?File.ReadAllBytes(location):null;
+        var app=new Application();var m=new Manager();
+        System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(m.w.Dispatcher));
+        var savedFiles=new System.Collections.Generic.Dictionary<string,byte[]>();
+        foreach(var file in new[]{"manager.json","run.json","run.shared-settings.json"}){
+            string path=Path.Combine(backend,file);savedFiles[path]=File.Exists(path)?File.ReadAllBytes(path):null;
+        }
+        try{
+            m.timer.Stop();m.Load(backend);m.Apply(Read<System.Collections.Generic.Dictionary<string,string>>(config));
+            var cfg=Read<System.Collections.Generic.Dictionary<string,string>>(config);m.Box("Model").Text=cfg["Model"];
+            m.Launch(false);DateTime deadline=DateTime.Now.AddMinutes(15);
+            while(!m.connected){
+                if(m.server==null||m.server.HasExited)throw new Exception("Backend exited: "+m.console);
+                if(DateTime.Now>deadline)throw new Exception("Backend readiness timed out: "+m.console);
+                m.Tick();
+                var frame=new System.Windows.Threading.DispatcherFrame();
+                m.w.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(()=>frame.Continue=false));
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                System.Threading.Thread.Sleep(100);
+            }
+            string endpoint=m.endpoint;m.Stop();
+            try{Http(endpoint+"/v1/models");throw new Exception("Listener survived Stop");}catch(System.Net.WebException){}
+            m.Launch(true);deadline=DateTime.Now.AddSeconds(30);int checkCode=-1;
+            while(m.server!=null){
+                if(DateTime.Now>deadline)throw new Exception("Check timed out");
+                if(m.server.HasExited)checkCode=m.server.ExitCode;
+                m.Tick();
+                var frame=new System.Windows.Threading.DispatcherFrame();
+                m.w.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(()=>frame.Continue=false));
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                System.Threading.Thread.Sleep(100);
+            }
+            Assert(checkCode==0,"Post-stop configuration check failed");
+        }finally{
+            m.Stop();m.timer.Stop();m.tray.Dispose();m.quitting=true;m.w.Close();app.Shutdown();
+            foreach(var item in savedFiles)if(item.Value==null){if(File.Exists(item.Key))File.Delete(item.Key);}else File.WriteAllBytes(item.Key,item.Value);
+            if(savedLocation==null){if(File.Exists(location))File.Delete(location);}else File.WriteAllBytes(location,savedLocation);
+        }
+    }
     static void Assert(bool condition,string message){if(!condition)throw new Exception(message);}
     internal static void TestLocalization(string screenshot,string snapshot){
+        var prom=ParsePrometheus("# comment\nllamacpp:tokens_predicted_total 42\nllamacpp:predicted_tokens_seconds 2.5e1\nllamacpp:prompt_tokens_seconds NaN\n");
+        Assert(D(prom,"tokens_predicted_total")==42 && D(prom,"predicted_tokens_seconds")==25 && !prom.ContainsKey("prompt_tokens_seconds"),"llama.cpp metrics parsing");
+        var rdna=ReadRun(new Obj{{"args",new object[]{"--kv","nvfp4"}},{"qwen4_mtp","draft"},{"qwen4_mtp_mode","on"},
+            {"qwen4_mtp_spec",4},{"qwen4_mtp_min_p",0.35},{"env",new Obj{{"STRATA_GFX103_DEFAULTS","0"}}}});
+        Assert(rdna["MtpOn"]=="开启" && rdna["MtpDir"]=="draft" && rdna["Spec"]=="4" && rdna["Threshold"]=="0.35" && rdna["Experimental"]=="关闭","RDNA2 0.1.96 config import");
         foreach(string culture in new[]{"zh-CN","zh-TW","zh-HK","zh-SG","zh"})Assert(I18n.Resolve("system",culture)=="zh-CN","Chinese detection: "+culture);
         foreach(string culture in new[]{"en-US","de-DE","ja-JP","fr-FR",""})Assert(I18n.Resolve("system",culture)=="en","English fallback: "+culture);
         Assert(I18n.Resolve("en","zh-CN")=="en","Manual English");
@@ -50,6 +99,15 @@ partial class Manager {
                 {"strata_hybrid_lora",new Obj{{"path","adapter.gguf"},{"scale","-0.5"},{"source_pack","original-pack"},{"source_native","original-base.gguf"},{"source_tokenizer","original-tokenizer"}}}});
             Assert(imported["Pack"]=="original-pack"&&imported["Native"]=="original-base.gguf"&&imported["Tokenizer"]=="original-tokenizer"&&imported["LoraScale"]=="-0.5"&&imported["LoraOn"]=="开启","Engine-config import must restore sources, not double-merge cached weights");
             foreach(var p in values)Assert(m.Value(p.Key)==p.Value,"Unsaved setting changed: "+p.Key);
+            m.SetValue("BackendKind","llama.cpp");m.UpdateBackendUi();
+            Assert(m.Get<Border>("LlamaCard").Visibility==Visibility.Visible&&m.Get<Border>("LoraCard").Visibility==Visibility.Collapsed,"llama.cpp backend cards");
+            Assert(!((FrameworkElement)m.inputs["KV"].Parent).IsEnabled&&!m.Btn("Fast").IsEnabled,"Strata-only controls must be disabled for llama.cpp");
+            Assert(m.Value("KV")==values["KV"]&&m.Value("Context")==values["Context"],"Switching backends changed Strata settings");
+            m.RenderLlama(new Obj{{"tokens_predicted_total",42},{"prompt_tokens_total",100},{"predicted_tokens_seconds",25},{"requests_processing",0}});
+            Assert(m.Text("TotalStats").Text.Contains("42")&&m.metrics["ttft"].Value.Text=="—","llama.cpp monitor must not fabricate Strata metrics");
+            m.SetValue("BackendKind","strata");m.UpdateBackendUi();
+            Assert(m.Get<Border>("LlamaCard").Visibility==Visibility.Collapsed&&m.Get<Border>("LoraCard").Visibility==Visibility.Visible,"Strata backend cards restored");
+            m.Apply(values);
             m.TestMonitor();
             m.SelectPage(1);
             Assert(m.Get<Border>("ServiceSidebar").Visibility==Visibility.Collapsed,"Monitor should use the full window width");

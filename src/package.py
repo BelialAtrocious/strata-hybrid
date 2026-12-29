@@ -1,6 +1,5 @@
 from pathlib import Path
 import json,os,shutil,sys
-from PIL import Image,ImageDraw
 
 folder=Path(__file__).resolve().parent
 src=folder.parents[1]/'Strata'
@@ -33,13 +32,3 @@ for p,label in [(src,'@root'),(model,'@model')]:data=data.replace(str(p).replace
 (dst/'Kickskii.json').write_text(data,encoding='utf8')
 shards=sorted(model.glob('*IQ3_XXS-*.gguf'))+[Path(cfg['vision']['mmproj'])]
 (dst/'model.json').write_text(json.dumps({p.name:p.stat().st_size for p in shards},indent=2))
-im=Image.new('RGBA',(1024,1024))
-draw=ImageDraw.Draw(im)
-def points(coords):return [(round(x*32),round(y*32)) for x,y in coords]
-draw.polygon(points([(16,2.38),(28.42,9.08),(16,15.78),(3.58,9.08)]),'#10b981')
-for y,alpha in [(14.8,235),(21.28,199)]:
-    pts=points([(3.58,y),(16,y+6.7),(28.42,y)])
-    color=(16,185,129,alpha)
-    draw.line(pts,color,117)
-    for x,y in pts:draw.ellipse((x-58,y-58,x+58,y+58),color)
-im.save(folder/'strata.ico',sizes=[(s,s) for s in (16,20,24,32,40,48,64,128,256)])

@@ -29,7 +29,7 @@ def inspect(path, expected):
             pos += length
             if start + offset + size > len(data):
                 raise ValueError("HIP code object extends beyond executable")
-            if target.startswith("hipv4-amdgcn-amd-amdhsa--"):
+            if target.startswith(("hipv4-amdgcn-amd-amdhsa--", "hip-amdgcn-amd-amdhsa--")):
                 if size < 20 or data[start + offset:start + offset + 4] != b"\x7fELF":
                     raise ValueError("HIP device image is not an ELF code object")
                 machine, = struct.unpack_from("<H", data, start + offset + 18)

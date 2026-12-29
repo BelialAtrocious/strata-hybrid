@@ -5,16 +5,18 @@ Excludes model weights, prepared model artifacts (pack, mtp, dense/trunk),
 logs and machine-local settings; those are created by one-click setup.
 """
 from pathlib import Path
-import argparse, hashlib, json, os, sys, zipfile
+import argparse, hashlib, json, os, re, sys, zipfile
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 src = Path(__file__).resolve().parent
 proj = src.parent
-dist = proj.parent / "dist"
+dist = proj / "dist"
 backend = proj / "backend"
 exe = proj / "strata-hybrid.exe"
 
 DEFAULT_SETTINGS = {
+    "BackendKind": "strata", "LlamaModel": "", "LlamaContext": "8192", "LlamaThreads": "6",
+    "LlamaGpuLayers": "auto", "LlamaKV": "f16", "LlamaMoeCache": "关闭", "RdnaPreset": "auto",
     "Context": "262144", "Resident": "32768", "KV": "nvfp4", "Reserve": "1536",
     "Spec": "3", "Threshold": "0.5", "Effort": "high", "Budget": "0",
     "Vision": "开启", "Threads": "6", "Port": "8179",
@@ -34,11 +36,15 @@ DEFAULT_SETTINGS = {
 
 def include(rel: Path) -> bool:
     parts = rel.parts
-    if any(p in ("__pycache__", "logs", "tests", ".venv", ".git") for p in parts):
+    if 'tests' in parts and parts[:2] != ('bin', 'tests'):
+        return False
+    if any(p in ("__pycache__", "logs", ".venv", ".git") for p in parts):
         return False
     if rel.name in ("launcher_state.json", ".gitignore"):
         return False
-    if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new"):
+    if re.fullmatch(r'gfx[0-9a-f]+-mp\d+-rocblas-.*\.txt', rel.name):
+        return False  # Hardware-local tuning must be generated on the receiving machine.
+    if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new", ".gguf", ".safetensors"):
         return False
     return True
 
@@ -59,6 +65,19 @@ def engine_overrides(engine=None, build_info=None):
     return {"backend/bin/strata.exe": engine, "backend/bin/BUILD.json": build_info}
 
 
+def verify_backends():
+    info=json.loads((backend/'bin/BUILD.json').read_text('utf8'))
+    if not info.get('hybrid_mixed_experts'):
+        raise ValueError('Release requires the paired Hybrid mixed-expert engine and packer')
+    for name,digest in info['sha256'].items():
+        path=backend/'bin'/name
+        if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Strata hash mismatch: '+name)
+    llama=json.loads((backend/'llama/BUILD.json').read_text('utf8'))
+    if llama.get('backend')!='hip' or llama.get('hip_sdk')!='7.2':raise ValueError('Release requires llama.cpp HIP 7.2')
+    for name,digest in llama['files'].items():
+        if hashlib.sha256((backend/'llama'/name).read_bytes()).hexdigest()!=digest:raise ValueError('llama.cpp hash mismatch: '+name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, help="use a separately tested release engine")
@@ -66,11 +85,12 @@ def main():
     args = parser.parse_args()
     try:
         overrides = engine_overrides(args.engine, args.engine_build_info)
+        verify_backends()
     except (ValueError, OSError) as error:
         parser.error(str(error))
     if not exe.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
-    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py"):
+    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe"):
         if not (backend / need).is_file():
             sys.exit(f"backend incomplete: missing {need}")
     dist.mkdir(exist_ok=True)
@@ -87,7 +107,8 @@ def main():
         for doc in ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md"):
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
-        add(proj / "licenses/llama.cpp-MIT.txt", "licenses/llama.cpp-MIT.txt")
+        for p in (proj / 'licenses').rglob('*'):
+            if p.is_file():add(p,p.relative_to(proj).as_posix())
         for p in (proj / "engine-patches").iterdir():
             if p.is_file() and p.suffix in (".patch", ".md", ".ps1", ".py"):
                 add(p, "engine-patches/" + p.name)
@@ -97,7 +118,7 @@ def main():
             if p.is_file() and p.suffix in (".py", ".cs", ".ps1"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
-        for item in ("bin", "runtime", "terminal", "Kickskii.json", "LICENSE", "launch.py", "lora_support.py", "expert-profile-40x256.bin"):
+        for item in ("bin", "runtime", "terminal", "llama", "Kickskii.json", "LICENSE", "launch.py", "lora_support.py", "llama_support.py", "expert-profile-40x256.bin"):
             path = backend / item
             if path.is_file():
                 add(path, "backend/" + item)

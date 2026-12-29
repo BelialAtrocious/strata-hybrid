@@ -1,20 +1,28 @@
 diff --git a/engine/include/strata/kernels/cpu/expert_layout.hpp b/engine/include/strata/kernels/cpu/expert_layout.hpp
-index 714cea1..08b7740 100644
+index 156bb43..564830c 100644
 --- a/engine/include/strata/kernels/cpu/expert_layout.hpp
 +++ b/engine/include/strata/kernels/cpu/expert_layout.hpp
-@@ -110,6 +110,6 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
- /// written only when some layer's roles are in different shards (every other pack stays v3, byte for byte).
- /// v5 = v4 plus `hadamard.txt` beside it: Hadamard-folded experts (hadamard.hpp), written only for such models,
+@@ -146,12 +146,9 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
  /// so an engine that cannot rotate the activations refuses the pack instead of running it wrong.
+ #if defined(STRATA_HAVE_Q4S)
+ /// v6 = per-expert Q4S (.strata Section 4) slabs (`sk <layer> <expert> <gu_code> <dn_code> <dn_off> <body_bytes> [sxd_off]`),
+-/// read only by the builds that compile the Qwen4 .strata route (STRATA_HAVE_Q4S); every other build reads up to v5, as before.
+-#endif
+-#if defined(STRATA_HAVE_Q4S)
+-inline constexpr int kExpertLayoutVersion = 6;
+-#else
 -inline constexpr int kExpertLayoutVersion = 5;
-+inline constexpr int kExpertLayoutVersion = 6; // v6: layer g_type u_type d_type offset blob [GGUF offsets/shards]
++/// read only by the builds that compile the Qwen4 .strata route (STRATA_HAVE_Q4S); other builds refuse Q4S.
+ #endif
++/// v7 = independent gate, up and down types (Hybrid).
++inline constexpr int kExpertLayoutVersion = 7;
  
  }  // namespace strata::kernels::cpu
 diff --git a/engine/include/strata/kernels/cpu/native_expert.hpp b/engine/include/strata/kernels/cpu/native_expert.hpp
-index 99fe558..46da500 100644
+index 32d9262..b32cff7 100644
 --- a/engine/include/strata/kernels/cpu/native_expert.hpp
 +++ b/engine/include/strata/kernels/cpu/native_expert.hpp
-@@ -37,6 +37,9 @@ enum class NativeArithmetic { Default, WindowInvariant };
+@@ -52,6 +52,9 @@ enum class NativeArithmetic { Default, WindowInvariant };
  /// One layer's native expert geometry.
  struct NativeFmt {
      int gu_type = -1, d_type = -1;      ///< ggml types of gate/up and of down
@@ -24,7 +32,7 @@ index 99fe558..46da500 100644
      int gu_act = -1, d_act = -1;        ///< their vec_dot_type (the activation formats)
      int64_t n_embd = 0, n_ff = 0;
      size_t gu_row = 0, d_row = 0;       ///< bytes per weight row
-@@ -63,6 +66,7 @@ constexpr size_t kNvfp4Tail = 16;
+@@ -78,6 +81,7 @@ constexpr size_t kNvfp4Tail = 16;
  bool native_experts_available() noexcept;
  /// Fills `f` for a layer; false (with a reason) when ggml-cpu has no dot product for a type.
  bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err);
@@ -33,7 +41,7 @@ index 99fe558..46da500 100644
  /// x (n_embd floats) -> the gate/up activation (act_bytes), rotated first when the layer is Hadamard-folded.
  void native_quant_act(const NativeFmt& f, const float* x, void* dst);
 diff --git a/engine/include/strata/kernels/iq_kernels.hpp b/engine/include/strata/kernels/iq_kernels.hpp
-index 8cde6e2..6e71516 100644
+index 38c34aa..f8edd52 100644
 --- a/engine/include/strata/kernels/iq_kernels.hpp
 +++ b/engine/include/strata/kernels/iq_kernels.hpp
 @@ -38,11 +38,14 @@ void iq_embed_rows(int ggml_type, const void* table, size_t row_bytes, const int
@@ -62,10 +70,10 @@ index 8cde6e2..6e71516 100644
  /// up_off = the up rows' codes, down_off = kGuBytes, bytes = the slot), the GGUF down rows after them.  IQ2_S /
  /// IQ3_XXS / IQ3_S at n_embd 2560, n_ff 640 only, and only in a build with the kernels (`native_expert_nib_supported`).
 diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
-index cdb1f96..18fde83 100644
+index 2ba64fd..37da628 100644
 --- a/engine/src/core/expert_source.cpp
 +++ b/engine/src/core/expert_source.cpp
-@@ -1833,7 +1833,7 @@ bool FileExpertSource::open_gguf(std::string& err) {
+@@ -1883,7 +1883,7 @@ bool FileExpertSource::open_gguf(std::string& err) {
      role_file_.assign((size_t) (3 * n_layers_), 0);
      for (int64_t l = 0; l < n_layers_; ++l) {
          const auto& fm = lay.fmt[(size_t) l];
@@ -74,7 +82,7 @@ index cdb1f96..18fde83 100644
          for (int r = 0; r < 3; ++r) {
              const size_t i = (size_t) (3 * l + r);
              const std::string path = lay.gguf_file.size() > i && !lay.gguf_file[i].empty() ? dir + lay.gguf_file[i]
-@@ -6320,14 +6320,14 @@ bool check_experts_gguf(const std::string& gguf, const strata::kernels::cpu::Exp
+@@ -6953,14 +6953,14 @@ bool check_experts_gguf(const std::string& gguf, const strata::kernels::cpu::Exp
          for (int64_t l = 0; l < lay.n_layers; ++l) {
              const auto& fm = lay.fmt[(size_t) l];
              const uint64_t blob = lay.bytes[(size_t) l];
@@ -91,7 +99,7 @@ index cdb1f96..18fde83 100644
                  // GGUF order: dim 0 is the row (the input), dim 1 the rows, dim 2 the experts
                  const uint64_t cols = (uint64_t) (r < 2 ? fm.n_embd : fm.n_ff);
                  const uint64_t rows = (uint64_t) (r < 2 ? fm.n_ff : fm.n_embd);
-@@ -6391,7 +6391,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
+@@ -7024,7 +7024,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
          uint64_t max_chunk = 0;
          for (int64_t l = 0; l < lay.n_layers; ++l) {
              const auto& fm = lay.fmt[(size_t) l];
@@ -100,7 +108,7 @@ index cdb1f96..18fde83 100644
          }
          std::mutex err_mu;
          std::string err;
-@@ -6413,7 +6413,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
+@@ -7046,7 +7046,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
                  wait_ready(l);
                  const auto& fm = lay.fmt[(size_t) l];
                  const uint64_t blob = lay.bytes[(size_t) l];
@@ -109,7 +117,7 @@ index cdb1f96..18fde83 100644
                  const uint64_t at[3] = {0, fm.up_off, fm.down_off};
                  for (int r = 0; r < 3 && !bad; ++r) {
                      // the handle is kept while consecutive roles share a file (every layer of a v3 pack)
-@@ -6492,7 +6492,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
+@@ -7125,7 +7125,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
              wait_ready(l);
              const auto& fm = lay.fmt[(size_t) l];
              const uint64_t blob = lay.bytes[(size_t) l];
@@ -119,10 +127,10 @@ index cdb1f96..18fde83 100644
              for (int r = 0; r < 3; ++r) {
                  // the handle is kept while consecutive roles share a file (every layer of a v3 pack)
 diff --git a/engine/src/core/peer_experts.cpp b/engine/src/core/peer_experts.cpp
-index 67a9061..a036aee 100644
+index 402975e..c6951aa 100644
 --- a/engine/src/core/peer_experts.cpp
 +++ b/engine/src/core/peer_experts.cpp
-@@ -465,7 +465,7 @@ bool PeerExperts::launch_window(int par, int64_t lb, int64_t le, int T, int k, u
+@@ -443,7 +443,7 @@ bool PeerExperts::launch_window(int par, int64_t lb, int64_t le, int T, int k, u
              strata::kernels::quantize_q8_1_rows(cur_x, n, H, d_q8_, s);
          }
  
@@ -131,20 +139,20 @@ index 67a9061..a036aee 100644
          if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
          strata::kernels::native_expert_grouped(
              L, pl->ptr, pl->start, pl->count, pl->dst, pl->tok,
-@@ -543,7 +543,7 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
+@@ -542,7 +542,7 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
          // APR: Hadamard-folded gate/up take H (s * x); d_x_ is this device's private copy, rotated in place
-         if (f.had_gu) strata::kernels::hadamard_rows(d_x_, d_x_, n_tok, H, f.had_block, d_sx_, s);
-         strata::kernels::quantize_q8_1_rows(d_x_, n_tok, H, d_q8_, s);
+         if (f.had_gu) strata::kernels::hadamard_rows(d_x_, d_x_, n_x, H, f.had_block, d_sx_, s);
+         strata::kernels::quantize_q8_1_rows(d_x_, n_x, H, d_q8_, s);
 -        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
 +        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
          if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
          strata::kernels::native_expert_grouped(L, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
                                                 d_scratch_, d_out_, s);
 diff --git a/engine/src/core/remote_experts.cpp b/engine/src/core/remote_experts.cpp
-index 7fc2f5f..66bc0e0 100644
+index 7d49b26..4e0ea7a 100644
 --- a/engine/src/core/remote_experts.cpp
 +++ b/engine/src/core/remote_experts.cpp
-@@ -337,7 +337,7 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
+@@ -353,7 +353,7 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
              xe = d_xr_;
          }
          strata::kernels::quantize_q8_1_rows(xe, n_tok, H, d_q8_, s);
@@ -154,10 +162,23 @@ index 7fc2f5f..66bc0e0 100644
          strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
                                                 groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
 diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
-index 6c6edf6..299825b 100644
+index 7419bcc..bf6094e 100644
 --- a/engine/src/core/verify.cpp
 +++ b/engine/src/core/verify.cpp
-@@ -3606,10 +3606,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+@@ -5270,10 +5270,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+ #if STRATA_EXPERT_NIBBLE_BUILT
+                     NativeExpertLayout L = vram && strata::core::nibble::layer(l).on
+                                                ? native_expert_layout_nib(f.gu_type, f.d_type, f.n_embd, f.n_ff)
+-                                               : native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++                                               : native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+ #else
+                     (void) vram;
+-                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+ #endif
+                     if (f.had_d) { L.had_block = f.had_block; L.d_signs = had_sh_; }   // APR: h is rotated in there
+                     launch_native(L);
+@@ -5284,10 +5284,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
  #if STRATA_EXPERT_NIBBLE_BUILT
                  NativeExpertLayout L = vram && strata::core::nibble::layer(l).on
                                             ? native_expert_layout_nib(f.gu_type, f.d_type, f.n_embd, f.n_ff)
@@ -169,21 +190,60 @@ index 6c6edf6..299825b 100644
 +                NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
  #endif
                  if (f.had_d) { L.had_block = f.had_block; L.d_signs = had_sh_; }   // APR: h is rotated in there
-                 native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
+                 launch_native(L);
+@@ -5308,7 +5308,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                 bool sh9_ran = false;
+                 if (lay.native) {
+                     const auto& f = lay.fmt[(size_t) l];
+-                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+                     sh9_ran = native_expert_grouped_sh9(L, p_ptr, p_start, p_counts, p_dst, p_tok, cap, cap,
+                                                         nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, parts_out,
+                                                         sh9_[grp].gate, sh9_[grp].up, sh9_[grp].down,
+@@ -5325,7 +5325,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+ #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                 if (moe_ac_done_[grp] && lay.native) {
+                     const auto& f = lay.fmt[(size_t) l];
+-                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++                    NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+                     ac_ran = native_expert_grouped_atomic_r97(L, p_ptr, p_start, p_counts, p_dst, p_tok, w_ + tb * K,
+                                                               cap, cap, nat_xq_ + (size_t) tb * (N / 32) * 36,
+                                                               hit_scratch_, bo_ + tb * N, cs);
 diff --git a/engine/src/kernels/cpu/expert_layout.cpp b/engine/src/kernels/cpu/expert_layout.cpp
-index 8a4b95a..544a466 100644
+index 44773c4..f48d99f 100644
 --- a/engine/src/kernels/cpu/expert_layout.cpp
 +++ b/engine/src/kernels/cpu/expert_layout.cpp
-@@ -543,14 +543,17 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
-             continue;
+@@ -553,6 +553,11 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
+                 static const char tag[] = "# strata native experts v";
+                 if (line.compare(0, sizeof tag - 1, tag) == 0) {
+                     L.version = std::atoi(line.c_str() + sizeof tag - 1);
++                    // Hybrid 1.4.1 used v6 before upstream assigned it to Q4S.
++                    if (L.version == 6 && line.find("v6: layer g_type u_type d_type ") != std::string::npos) L.version = 7;
++#if !defined(STRATA_HAVE_Q4S)
++                    if (L.version == 6) { err = "Q4S requires STRATA_HAVE_Q4S"; return false; }
++#endif
+                     if (L.version > kExpertLayoutVersion) {
+                         err = "native_experts.txt is v" + std::to_string(L.version) + "; this engine reads up to v" +
+                               std::to_string(kExpertLayoutVersion) + " (the pack was written by a newer tools/"
+@@ -570,7 +575,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
          }
+ #if defined(STRATA_HAVE_Q4S)
+         if (line.size() >= 3 && line[0] == 's' && line[1] == 'k' && (line[2] == ' ' || line[2] == '\t')) {
+-            if (L.version < 6) {
++            if (L.version != 6) {
+                 err = "native_experts.txt: 'sk' per-expert lines require v6 header";
+                 return false;
+             }
+@@ -626,14 +631,17 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
+         }
+ #endif
          std::istringstream ss(line);
 -        long long l = -1, gt = -1, dt = -1;
 +        long long l = -1, gt = -1, ut = -1, dt = -1;
          unsigned long long off = 0, blob = 0, go = 0, uo = 0, dox = 0;
 -        if (!(ss >> l >> gt >> dt >> off >> blob) || l < 0 || l >= n_layers) {
 +        bool parsed = bool(ss >> l >> gt);
-+        if (L.version == 6) parsed = parsed && bool(ss >> ut);
++        if (L.version == 7) parsed = parsed && bool(ss >> ut);
 +        else ut = gt;
 +        if (!parsed || !(ss >> dt >> off >> blob) || l < 0 || l >= n_layers || L.offset[(size_t) l] != ~0ull) {
              err = "native_experts.txt: a malformed line: " + line;
@@ -195,25 +255,44 @@ index 8a4b95a..544a466 100644
          if (f.bytes != blob) {
              err = "native_experts.txt: layer " + std::to_string(l) + " blob is " + std::to_string(blob) +
                    " B but its formats make " + std::to_string(f.bytes);
-@@ -607,11 +610,11 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
+@@ -677,7 +685,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
+         if (blob > L.max_blob) L.max_blob = blob;
+     }
+ #if defined(STRATA_HAVE_Q4S)
+-    if (L.version >= 6 && !L.sk) {   // v6 is the Q4S (sk) layout; any other v6 file is refused as a build without it refuses v6
++    if (L.version == 6 && !L.sk) {   // v6 is the Q4S (sk) layout; any other v6 file is refused as a build without it refuses v6
+         err = "native_experts.txt is v6 without any Q4S (sk) line; this engine reads up to v5 for such packs (the pack was written by a newer "
+               "tools/iq_pack.py: update the engine, or repack with this one)";
+         return false;
+@@ -722,7 +730,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
+     {
+         std::ifstream probe(pack_dir + "/hadamard.txt");
+         const bool have = (bool) probe;
+-        if (!L.sk && L.version >= 5 && !have) {
++        if (!L.sk && L.version == 5 && !have) {
+ #else
+     uint64_t at = 0;
+     for (int64_t l = 0; l < n_layers; ++l) {
+@@ -738,12 +746,12 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
      {
          std::ifstream probe(pack_dir + "/hadamard.txt");
          const bool have = (bool) probe;
 -        if (L.version >= 5 && !have) {
 +        if (L.version == 5 && !have) {
+ #endif
              err = "native_experts.txt v5 declares Hadamard-folded experts, but " + pack_dir + "/hadamard.txt is missing";
              return false;
          }
 -        if (have && L.version < 5) {
-+        if (have && L.version != 5) {
++        if (have && L.version != 5 && L.version != 6) {
              err = pack_dir + "/hadamard.txt exists but native_experts.txt is v" + std::to_string(L.version) +
                    ": the pack is inconsistent (repack with tools/iq_pack.py)";
              return false;
 diff --git a/engine/src/kernels/cpu/native_expert.cpp b/engine/src/kernels/cpu/native_expert.cpp
-index 8a7df44..0a7c18d 100644
+index 9714add..ec5ad35 100644
 --- a/engine/src/kernels/cpu/native_expert.cpp
 +++ b/engine/src/kernels/cpu/native_expert.cpp
-@@ -387,6 +387,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
+@@ -448,6 +448,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
          return false;
      }
      f.gu_type = gu_type;
@@ -221,7 +300,7 @@ index 8a7df44..0a7c18d 100644
      f.d_type = d_type;
      f.gu_act = (int) vdt_g;
      f.d_act = (int) vdt_d;
-@@ -395,6 +396,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
+@@ -456,6 +457,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
      f.gu_row = tq_g ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : row_size_of(gu_type, n_embd);
      f.d_row = tq_d ? (size_t) (n_ff / kTqBlock) * tq_block_bytes(d_type) : row_size_of(d_type, n_ff);
      f.up_off = f.gu_row * (size_t) n_ff;
@@ -229,7 +308,7 @@ index 8a7df44..0a7c18d 100644
      f.down_off = 2 * f.up_off;
      f.bytes = f.down_off + f.d_row * (size_t) n_embd;
      // NVFP4 in any projection: one scale tail per blob; a mixed expert (e.g. NVFP4 gate/up + Q8_0 down) has 1.0 for
-@@ -511,6 +513,24 @@ void act_dump_record(int layer, int kind, const float* v, int64_t n) {
+@@ -593,6 +595,24 @@ void act_dump_record(int layer, int kind, const float* v, int64_t n) {
  }
  }  // namespace
  
@@ -252,9 +331,9 @@ index 8a7df44..0a7c18d 100644
 +}
 +
  void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
-     if (f.had_gu) {   // Hadamard-folded gate/up: quantize H (s * x), never x itself (hadamard.hpp)
-         thread_local std::vector<float> tmp;
-@@ -559,6 +579,19 @@ int native_gu_mt_min(int gu_type) {
+ #if defined(STRATA_HAVE_Q4S)
+     if (f.gu_type == strata::core::kNativeTypeQ4s) {
+@@ -665,6 +685,19 @@ int native_gu_mt_min(int gu_type) {
  template <NativeArithmetic Arithmetic>
  void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                      int r0, int r1) {
@@ -271,14 +350,14 @@ index 8a7df44..0a7c18d 100644
 +            }
 +        return;
 +    }
-     // the multi-token kernels decode the weights once for all tokens: 2.0-2.4x ggml-cpu at three tokens, no faster
-     // at one (all are bound by the codebook lookups, ~5 GB/s per core), measured by native_expert_parity.  AVX-512
-     // first, then the AVX-2 one (Zen 2/3, Intel 12th-14th gen).  STRATA_NO_IQ512 drops an AVX-512 CPU to the
+ #if defined(STRATA_HAVE_Q4S)
+     if (f.gu_type == strata::core::kNativeTypeQ4s) {   // a blob with its 256-B Q4S header in front (q4s_cpu.cpp)
+         strata::core::Q4sBlobHeader hdr{};
 diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
-index 73d1b5c..c28cbaa 100644
+index 28a38eb..2a6fdca 100644
 --- a/engine/src/kernels/cuda/iq_kernels.cu
 +++ b/engine/src/kernels/cuda/iq_kernels.cu
-@@ -2189,12 +2189,12 @@ __global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long
+@@ -2525,12 +2525,12 @@ __global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long
                                                          const int32_t* __restrict__ n_groups,
                                                          const int32_t* __restrict__ ent_tok,
                                                          const block_q8_1* __restrict__ xq, NativeExpertLayout L,
@@ -295,7 +374,7 @@ index 73d1b5c..c28cbaa 100644
      const size_t off = (is_up ? L.up_off : 0) + (size_t) r * L.gu_row;
      const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
      const int ng = *n_groups;
-@@ -4164,12 +4164,12 @@ __global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t*
+@@ -4407,12 +4407,12 @@ __global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t*
  }
  // gate/up: superblock i of a role matrix (n_embd/256 per row) -> interleaved row 2r + parity
  __global__ void dequant_gu_kernel(int ty, const void* __restrict__ gate, const void* __restrict__ up, int64_t per_row,
@@ -310,7 +389,7 @@ index 73d1b5c..c28cbaa 100644
      if (tail != nullptr) {        // NVFP4: gate * s_gate, up * s_up (s_down on the down output: FP16 would underflow)
          __syncwarp();
          const float sc = ld_f32_u((const uint8_t*) tail + (parity ? 4u : 0u));
-@@ -6518,12 +6518,12 @@ void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream)
+@@ -6761,20 +6761,20 @@ void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream)
  }
  
  void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* dst, void* stream,
@@ -320,13 +399,22 @@ index 73d1b5c..c28cbaa 100644
 -    if (n_embd % 256 != 0 || !is_iq(t)) { std::fprintf(stderr, "iq_dequant_gu_f16: type %d / %lld\n", t, (long long) n_embd); std::exit(1); }
 +    if (n_embd % 256 != 0 || !is_iq(t) || (up_type >= 0 && !is_iq(up_type))) { std::fprintf(stderr, "iq_dequant_gu_f16: type %d / %lld\n", t, (long long) n_embd); std::exit(1); }
      const int64_t per_row = n_embd / 256;
+ #if defined(__HIPCC__)
+     static const bool r97_dq = strata::core::r9700_pf_sub("STRATA_R9700_Q4_PF_DEQUANT", true);
+-    if (tail == nullptr && r97_dq && strata::core::r9700_pf_active() &&
++    if ((up_type < 0 || up_type == t) && tail == nullptr && r97_dq && strata::core::r9700_pf_active() &&
+         launch_dequant_gu_f16_r9700(t, gate, up, per_row, n_ff * per_row, (__half*) dst, (cudaStream_t) stream)) {
+         check("iq_dequant_gu_f16");
+         return;
+     }
+ #endif
      dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (cudaStream_t) stream>>>(t, gate, up, per_row,
 -                                                                                           (__half*) dst, tail);
 +                                                                                           (__half*) dst, tail, up_type);
      check("iq_dequant_gu_f16");
  }
  
-@@ -6591,16 +6591,18 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
+@@ -6847,9 +6847,10 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
             n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0;
  }
  
@@ -338,6 +426,9 @@ index 73d1b5c..c28cbaa 100644
      L.d_type = d_type;
      L.n_embd = n_embd;
      L.n_ff = n_ff;
+@@ -6860,9 +6861,10 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
+     }
+ #endif
      L.gu_row = iq_row_bytes(gu_type, n_embd);
 +    L.u_row = iq_row_bytes(L.u_type, n_embd);
      L.d_row = iq_row_bytes(d_type, n_ff);
@@ -347,7 +438,24 @@ index 73d1b5c..c28cbaa 100644
      L.bytes = L.down_off + (size_t) n_embd * L.d_row;
      // NVFP4: {s_gate, s_up, s_down, 0} after down (tools/iq_pack.py) whenever any projection is NVFP4; a mixed
      // expert's other projection has 1.0 there, so the kernels below multiply by it unconditionally
-@@ -8152,6 +8154,37 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
+@@ -9178,6 +9180,7 @@ size_t native_expert_i8_scratch_bytes(int64_t cap_entries, int64_t cap_groups, i
+ }
+ 
+ bool native_expert_i8_supported(const NativeExpertLayout& L) noexcept {
++    if (L.mixed()) return false;
+ #ifdef STRATA_Q4_OPT   // qwen4-opt: Q4_K (type 12) as the down type, needs a whole number of 256-value super-blocks like Q5_K / Q6_K, and STRATA_Q4_OPT != 0
+ #if defined(__HIPCC__)
+     static const char* const q4_opt_env = std::getenv("STRATA_Q4_OPT");   // q4_opt_lossy: q4_opt_enabled() but not under STRATA_HALO_Q4_EXACT=1 on the Strix Halo; gfx1030 / 1031 / 1032 need only no "0" and no EXACT switch (#9647)
+@@ -9892,7 +9895,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
+     bool w64_kqp_bucketed = false;
+     const int32_t* w64_cold_cnt = nullptr;
+     const int32_t* w64_cold_idx = nullptr;
+-    if (!g_grouped_v1 && !nib_layout(L) && g_exp_mode < 0 && g_exp_phase == 0 &&
++    if (!L.mixed() && !g_grouped_v1 && !nib_layout(L) && g_exp_mode < 0 && g_exp_phase == 0 &&
+         (grid_groups == 0 || grid_groups >= cap_groups)) {
+         const bool hot_cold_ok = (exp_mode() == 8 && L.n_embd == 2048 && (gu_nt512() || strata::nv8211_current() || strata::core::kqp_parallel_active() || std::getenv("STRATA_MOE_W64_TC") != nullptr));
+         const int w64_rc = launch_moe_w64_tc_kq(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
+@@ -9924,6 +9927,37 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
      float* h = (float*) ((uint8_t*) scratch + 2 * fa);
      block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
      const auto* X = (const block_q8_1*) x_q8_1;
@@ -386,7 +494,7 @@ index 73d1b5c..c28cbaa 100644
      if (L.gu_nib) {   // STRATA_EXPERT_NIBBLE's slots: the switch is refused at start in a build without the kernels
          std::fprintf(stderr, "native_expert_grouped: 4-bit gate/up slots are not built into this engine\n");
 diff --git a/engine/src/kernels/native_expert_parity.cpp b/engine/src/kernels/native_expert_parity.cpp
-index 22b129d..0b3e5af 100644
+index 38e2b00..ee3d555 100644
 --- a/engine/src/kernels/native_expert_parity.cpp
 +++ b/engine/src/kernels/native_expert_parity.cpp
 @@ -68,11 +68,12 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
@@ -462,7 +570,7 @@ index 22b129d..0b3e5af 100644
          cudaFree(dblob); cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout); cudaFree(dptr);
          cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
      }
-@@ -1002,12 +1019,13 @@ int main(int argc, char** argv) {
+@@ -1006,12 +1023,13 @@ int main(int argc, char** argv) {
              if (!t[0] || !t[1] || !t[2]) { std::printf("layer %d: no expert tensors\n", l); ++failures; continue; }
              cpu::NativeFmt f;
              std::string err;
@@ -479,19 +587,30 @@ index 22b129d..0b3e5af 100644
                          f.bytes - f.down_off);
              failures += check_blob(f, blob, l, "layer " + std::to_string(l), s);
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
-index cbbcbea..3bc87f6 100644
+index d3cef54..4106de4 100644
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
-@@ -818,7 +818,7 @@ inline bool fused_ring() {
+@@ -512,7 +512,7 @@ inline bool layers_all_fused_only() {
+ #endif
+     for (const auto& f : lay.fmt) {
+         if (mmq::fits(f.gu_type, kFF2) && mmq::fits(f.d_type, N)) return false;   // a layer on MMQ
+-        if (!fused::native_supported(f.gu_type, f.d_type)) return false;           // a layer on the FP16 path at every size
++        if (f.mixed() || !fused::native_supported(f.gu_type, f.d_type)) return false;           // a layer on the FP16 path at every size
+     }
+     return true;
+ }
+@@ -934,8 +934,8 @@ inline bool fused_ring_impl(bool allow_mxf) {
      if (known != 0) return known == 1;
      bool all = !lay.fmt.empty();
      for (const auto& f : lay.fmt)
--        if (!fused::native_supported(f.gu_type, f.d_type)) { all = false; break; }
-+        if (f.mixed() || !fused::native_supported(f.gu_type, f.d_type)) { all = false; break; }
-     per_dev[dev].store(all ? 1 : 2, std::memory_order_relaxed);
+-        if (!fused::native_supported(f.gu_type, f.d_type) &&
+-            (!allow_mxf || f.had_gu || f.had_d || f.tail_off || !fp8_mxf_prefill_wanted(f.gu_type, f.d_type))) { all = false; break; }
++        if (f.mixed() || (!fused::native_supported(f.gu_type, f.d_type) &&
++            (!allow_mxf || f.had_gu || f.had_d || f.tail_off || !fp8_mxf_prefill_wanted(f.gu_type, f.d_type)))) { all = false; break; }
+     per_dev[allow_mxf][dev].store(all ? 1 : 2, std::memory_order_relaxed);
      return all;
  }
-@@ -2159,6 +2159,13 @@ const MmqPlan& mmq_plan() {
+@@ -2508,6 +2508,13 @@ const MmqPlan& mmq_plan() {
          };
          for (int64_t l = 0; on && l < layers; ++l) {
              const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
@@ -504,26 +623,93 @@ index cbbcbea..3bc87f6 100644
 +            }
              // #420: a tile on every GPU for these shapes (gate+up: 1280 rows, down: N rows), else the FP16 path
              if (!mmq::fits(gt, kFF2) || !mmq::fits(dt, N)) {
-                 // pf_wmma: a format dq_dispatch takes (IQ1_M, an IQ4_NL down) rides the MMQ grouping, computed by the WMMA tiles only
-@@ -2310,7 +2317,7 @@ bool i8_wants_identity() {
+                 // pf_wmma: a format dq_dispatch takes (IQ1_M, Q4_K/Q5_K/Q6_K/IQ3_S/IQ4_XS/IQ4_NL down) rides the MMQ grouping, computed by the WMMA tiles only
+@@ -2523,7 +2530,7 @@ const MmqPlan& mmq_plan() {
+                 p.fallback = true;
+                 // the fused path's buffers (Xq, H) exist for it; a chunk it does not take (a small one) keeps the FP16 path
+                 if (on && lay.native && (fused::native_supported(gt, dt) ||
+-                    (!lay.fmt[(size_t) l].had_gu && !lay.fmt[(size_t) l].had_d && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(gt, dt)))) {
++                    (!lay.fmt[(size_t) l].had_gu && !lay.fmt[(size_t) l].had_d && !lay.fmt[(size_t) l].mixed() && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(gt, dt)))) {
+                     p.fo[(size_t) l] = 1; p.any = true;
+                 }
+ #if defined(STRATA_PF_OWN_ONLY)
+@@ -2577,7 +2584,7 @@ const MmqPlan& mmq_plan() {
+                     const bool fp8_ok = !f.had_gu && !f.had_d && !f.tail_off && fp8_mxf_prefill_wanted(f.gu_type, f.d_type);
+                     staged_ok = !f.had_gu && !f.had_d && (((!f.tail_off || fo) && fused::native_supported(f.gu_type, f.d_type)) || fp8_ok);
+                     if (unfolded)
+-                        i8 = strata::kernels::native_expert_i8_prompt(strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff), (int64_t) 1 << 20);
++                        i8 = strata::kernels::native_expert_i8_prompt(strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type), (int64_t) 1 << 20);
+                 }
+                 strata::prefill::own_only_count_layer(big, small, fo, i8, i8_gated, entry_on, staged_ok);
+             }
+@@ -2689,8 +2696,8 @@ bool i8_wants_identity() {
          const auto& lay = strata::kernels::cpu::expert_layout();
          if (!lay.native) return false;
          for (const auto& f : lay.fmt) {
 -            if (f.tail_off || f.had_gu || f.had_d) continue;
+-            const strata::kernels::NativeExpertLayout L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
 +            if (f.mixed() || f.tail_off || f.had_gu || f.had_d) continue;
-             const strata::kernels::NativeExpertLayout L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++            const strata::kernels::NativeExpertLayout L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
              if (strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20)) return true;
          }
-@@ -7185,7 +7192,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
-                                                     ? (!m.pp || (m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr))
-                                                     : (m.pp && m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr);
+         return false;
+@@ -4151,7 +4158,7 @@ bool peer_layer_i8_ok(int64_t l) {
+     if (!lay.native || l < 0 || (size_t) l >= lay.fmt.size()) return false;
+     const auto& f = lay.fmt[(size_t) l];
+     if (f.tail_off || f.had_gu || f.had_d || f.n_embd != N || f.n_ff != kFF) return false;
+-    const auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++    const auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+     return L.up_off == f.up_off && L.down_off == f.down_off && L.bytes == f.bytes &&
+            strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20);
+ }
+@@ -7783,8 +7790,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                     // rotated inside experts_native (fused::set_down_rotation); every other folded layer keeps MMQ
+                     const bool fold_ok = had_block == 128 && ((mmq_gt == 145 && mmq_dt == 146) || (mmq_gt == 144 && mmq_dt == 144)) &&
+                                          (!had_gu || m.Xr != nullptr);
+-                    const bool fp8_supported = lay.native && !had_gu && !had_d && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(mmq_gt, mmq_dt);
+-                    const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native &&
++                    const bool fp8_supported = lay.native && !had_gu && !had_d && !lay.fmt[(size_t) l].mixed() && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(mmq_gt, mmq_dt);
++                    const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !lay.fmt[(size_t) l].mixed() &&
+                                            ((((!had_gu && !had_d) || fold_ok) && fused::native_supported(mmq_gt, mmq_dt)) || fp8_supported);
+ #if defined(STRATA_PF_OWN_ONLY)
+                     const bool fused_l = ((use_mmq || fused_only) && stream_all && no_peer && !lay.native && fused::enabled()) || fused_nat;
+@@ -8632,7 +8639,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                         // pf_wmma: this layer's groups on the FP16 tensor-core tiles (single GPU or P2P peer with compact buffers, native pack, supported down format)
+                         const bool wmma_l = use_mmq && pf_wmma() && !fused_l &&
+                                             (on_peer.empty() || (m.pp && m.pp->p2p && m.pp->compact && !had_gu && !had_d)) &&
+-                                            lay.native && wmma_down_type(mmq_dt, kFF) && !lay.fmt[(size_t) l].tail_off &&
++                                            lay.native && wmma_down_type(mmq_dt, kFF) && !lay.fmt[(size_t) l].mixed() && !lay.fmt[(size_t) l].tail_off &&
+                                             strata::kernels::iq_row_bytes(mmq_gt, N) > 0;
+                         if (use_mmq && mmq_plan().wmma_only[(size_t) l] && !wmma_l) {
+                             err = "prefill: an IQ1_M layer in the MMQ grouping needs the WMMA tiles, which this chunk cannot take";
+@@ -8651,7 +8658,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                         // The staging is the resident groups' (STAGE_GRP slots held until the group's launch).  Not (in a build with MMQ) with a layer the CPU share took experts of (share_own_rule.hpp), nor with a peer,
+                         // STRATA_MMQ_DIRECT / _WS, the WMMA tiles, STRATA_PF_GROUP_SCRATCH, NVFP4 tails, Hadamard-folded or nibble layers.
+                         const bool fz_staged = !stream_all && strata::prefill::staged_entry_layer(use_mmq, fused_only, staged_fo_on()) && lay.native && !fused_l && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) &&
+-                                               on_peer.empty() && !m.pp && m.group_cap == 0 && (!lay.fmt[(size_t) l].tail_off || fused::native_supported(mmq_gt, mmq_dt)) && ws::mode() == 0 &&   // (an NVFP4 tail: only where the fused kernels take the pair - they apply s_gate / s_up / s_down inside, so the entry needs no row_sd)
++                                               on_peer.empty() && !m.pp && m.group_cap == 0 && !lay.fmt[(size_t) l].mixed() && (!lay.fmt[(size_t) l].tail_off || fused::native_supported(mmq_gt, mmq_dt)) && ws::mode() == 0 &&   // (an NVFP4 tail: only where the fused kernels take the pair - they apply s_gate / s_up / s_down inside, so the entry needs no row_sd)
+                                                !(m.cache && mmq_plan().direct[(size_t) l]) && staged_group_gather() && staged_group_entry_on() &&
+                                                MMQ_GROUP <= mmq::kGatherGroupMax && MMQ_GROUP <= fused::kMaxBatch &&
+ #if STRATA_EXPERT_NIBBLE_BUILT
+@@ -8682,7 +8689,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+ #else
                          if (lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
+ #endif
 -                            m.group_cap == 0 && (!m.fused_bufs || !stream_all) && !lay.fmt[(size_t) l].tail_off && ws::mode() == 0 &&
 +                            m.group_cap == 0 && (!m.fused_bufs || !stream_all) && !lay.fmt[(size_t) l].mixed() && !lay.fmt[(size_t) l].tail_off && ws::mode() == 0 &&
                              !(m.cache && mmq_plan().direct[(size_t) l]) && i8_group_env && (!order.empty() || !order_peer.empty()) &&
-                             (!strata::kernels::native_expert_i8_floor_gated() || strata::kernels::i8_chunk_default_allows(-1, true, true, (int64_t) T, stream_all_min())) &&   // the P100 class rule: from the stream floor up the unset default is the FP16 path (i8_expert_rule.hpp)
+                             (!order_peer.empty() || !strata::kernels::native_expert_i8_floor_gated() || strata::kernels::i8_chunk_default_allows(-1, true, true, (int64_t) T, stream_all_min())) &&   // the P100 class rule: from the stream floor up the unset default is the FP16 path (i8_expert_rule.hpp); keep peer rows runnable (#9453)
                              m.GU != nullptr && m.Dm != nullptr && m.src_dev != nullptr && m.ids_identity != nullptr &&
-@@ -8364,7 +8371,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -8691,7 +8698,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+ #endif
+                             true) {
+                             const auto& f = lay.fmt[(size_t) l];
+-                            i8_L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
++                            i8_L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.u_type);
+                             const int64_t i8_experts = (int64_t) order.size() + (int64_t) order_peer.size();
+                             const int64_t i8_rows = rows_local + rows_peer;
+                             const int64_t i8_groups = (i8_experts + MMQ_GROUP - 1) / MMQ_GROUP;
+@@ -10013,7 +10020,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      uint8_t* rec = m.fr_rec + j * kFewRowsRecBytes;
                                      fewrows_record(rec, blob_dev, (int) fne, (int) fo0, m.cs);
                                      const strata::kernels::NativeExpertLayout FL =
@@ -532,7 +718,7 @@ index cbbcbea..3bc87f6 100644
                                      pt.mark(kPfGemmGU, cs);
                                      strata::kernels::native_expert_grouped(FL, (const unsigned long long*) rec, (const int32_t*) (rec + 8),
                                                                             (const int32_t*) (rec + 16), (const int32_t*) (rec + 24),
-@@ -8380,7 +8387,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -10033,7 +10040,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                  constexpr int kNvfp4 = (int) strata::quant::Type::NVFP4;
                                  strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
                                                                     m.dq_gu[q], m.cs,
@@ -541,7 +727,34 @@ index cbbcbea..3bc87f6 100644
                                  strata::kernels::iq_dequant_f16(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff, m.dq_d[q], m.cs,
                                                                  (f.d_type == kNvfp4 && f.tail_off) ? (const float*) (blob_dev + f.tail_off) + 2 : nullptr);
                              } else {
-@@ -9978,7 +9985,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
+@@ -10111,7 +10118,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                                 const int qi = (int) (j % (size_t) ex_n);
+                                 cudaStream_t es = m.ex_stream[qi];
+                                 strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off,
+-                                                                   f.n_ff, f.n_embd, m.ex_dq_gu[qi], es, nullptr);
++                                                                   f.n_ff, f.n_embd, m.ex_dq_gu[qi], es, nullptr, f.u_type);
+                                 strata::kernels::iq_dequant_f16(f.d_type, blob_dev + f.down_off,
+                                                                 f.n_embd * f.n_ff, m.ex_dq_d[qi], es, nullptr);
+                                 Gemm::f16_with_handle(m.ex_blas[qi], m.Xs + o0 * N, m.ex_dq_gu[qi],
+@@ -11182,7 +11189,7 @@ bool lm_fused_layer(int64_t l, bool group_scratch) {
+     if (f.had_gu || f.had_d || f.tail_off) return false;
+     const bool fp8_ok = fp8_mxf_prefill_wanted(f.gu_type, f.d_type);
+     if (!mp.layer[(size_t) l] && !((!mmq::built() || fp8_ok) && mp.any && mp.fo[(size_t) l])) return false;
+-    return fused::native_supported(f.gu_type, f.d_type) || fp8_ok;
++    return !f.mixed() && (fused::native_supported(f.gu_type, f.d_type) || fp8_ok);
+ #endif
+ }
+ }  // namespace
+@@ -11695,7 +11702,7 @@ bool Prefill::suffix_batch_can_run(const std::vector<Seg>& segs, std::string* wh
+         const bool fp4_ok = !f.tail_off && f.gu_type == (int) strata::quant::Type::NVFP4 &&
+                             f.d_type == (int) strata::quant::Type::NVFP4 && fp4_tc::wanted();
+         const bool fp8_ok = !f.tail_off && fp8_mxf_prefill_wanted(f.gu_type, f.d_type);
+-        const bool nat_ok = fused::native_supported(f.gu_type, f.d_type);
++        const bool nat_ok = !f.mixed() && fused::native_supported(f.gu_type, f.d_type);
+         if (!fp4_ok && !fp8_ok && !nat_ok) return decline("layer unsupported by fused experts");
+         for (int32_t e = 0; e < g.n_expert; ++e) {
+             if (m.host_res[(size_t) l * (size_t) g.n_expert + (size_t) e] < 0) {
+@@ -12951,7 +12958,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                          constexpr int kNvfp4 = (int) strata::quant::Type::NVFP4;
                          strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
                                                             m.dq_gu[dq], cs,
@@ -551,28 +764,28 @@ index cbbcbea..3bc87f6 100644
                                                          (f.d_type == kNvfp4 && f.tail_off) ? (const float*) (blob_dev + f.tail_off) + 2 : nullptr);
                      } else {
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index 51bcb66..f334698 100644
+index 097b5c2..82b96d6 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -5787,7 +5787,8 @@ int main(int argc, char** argv) {
+@@ -6526,7 +6526,8 @@ int main(int argc, char** argv) {
          const auto& lay = strata::kernels::cpu::expert_layout();
          for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
              const auto& f = lay.fmt[(size_t) l];
 -            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
 +            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff) ||
-+                !strata::kernels::native_expert_supported(f.u_type, f.d_type, f.n_embd, f.n_ff)) {
++                (f.mixed() && !strata::kernels::native_expert_supported(f.u_type, f.d_type, f.n_embd, f.n_ff))) {
                  std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
                                       "engine has no GPU kernels for\n", (long long) l,
                               strata::gguf_type_name((uint32_t) f.gu_type), strata::gguf_type_name((uint32_t) f.d_type),
 diff --git a/engine/tests/core/expert_layout_test.cpp b/engine/tests/core/expert_layout_test.cpp
-index 32b6aac..9d9f823 100644
+index 32b6aac..b60ff12 100644
 --- a/engine/tests/core/expert_layout_test.cpp
 +++ b/engine/tests/core/expert_layout_test.cpp
-@@ -393,14 +393,52 @@ void arena() {
+@@ -393,14 +393,56 @@ void arena() {
                                                                                    strata::kernels::cpu::expert_layout(), err);
      check(ok && err.find("is not [640, 2560, 2]") != std::string::npos, "a down tensor of another shape is refused");
  }
-+void mixed_v6() {
++void mixed_v7() {
 +    namespace cpu = strata::kernels::cpu;
 +    cpu::NativeFmt f;
 +    std::string err;
@@ -587,15 +800,15 @@ index 32b6aac..9d9f823 100644
 +    const auto w=fixture::write(src, {}, {{"blk.0.ffn_gate_exps.weight", {cpu::H,cpu::FF,2},17,11},
 +        {"blk.0.ffn_up_exps.weight", {cpu::H,cpu::FF,2},22,12},
 +        {"blk.0.ffn_down_exps.weight", {cpu::FF,cpu::H,2},18,13}});
-+    const std::string head="# strata native experts v6: (n_expert 2, total "+std::to_string(f.bytes*2)+")\n";
++    const std::string head="# strata native experts v7: (n_expert 2, total "+std::to_string(f.bytes*2)+")\n";
 +    const std::string row="0 17 22 18 0 "+std::to_string(f.bytes)+" "+std::to_string(w.data_start+w.offsets[0])+" "+
 +        std::to_string(w.data_start+w.offsets[1])+" "+std::to_string(w.data_start+w.offsets[2])+"\n";
 +    write_text(pack/"native_experts.txt",head+row);
 +    bool ok=load(pack,1,2,err);
-+    check(ok,"v6 parses three independent types without requiring Hadamard metadata: "+err);
++    check(ok,"v7 parses three independent types without requiring Hadamard metadata: "+err);
 +    if (!ok) return;
 +    const auto& L=cpu::expert_layout();
-+    check(strata::core::check_experts_gguf(src.string(),L,err),"v6 GGUF offsets, roles and types checked: "+err);
++    check(strata::core::check_experts_gguf(src.string(),L,err),"v7 GGUF offsets, roles and types checked: "+err);
 +    std::vector<uint8_t> dst((size_t)L.total);
 +    const auto stats=strata::core::load_experts_gguf(src.string(),dst.data(),L,2);
 +    bool same=stats.ok && stats.bytes==L.total;
@@ -604,15 +817,19 @@ index 32b6aac..9d9f823 100644
 +    for (int e=0;e<2;++e) for(int r=0;r<3;++r) for(size_t j=0;j<sizes[r];++j)
 +        same=same && dst[(size_t)e*f.bytes+offs[r]+j]==fixture::pattern((uint8_t)(11+r),(uint64_t)e*sizes[r]+j);
 +    check(same,"both mixed experts assembled byte-exactly from three unequal raw role slices");
++    write_text(pack/"native_experts.txt","# strata native experts v6: layer g_type u_type d_type offset blob_bytes\n"+row);
++    check(load(pack,1,2,err),"legacy Hybrid v6 is recognized by its explicit columns");
++    write_text(pack/"native_experts.txt","# strata native experts v6: Q4S\n"+row);
++    check(!load(pack,1,2,err),"upstream v6 cannot contain mixed Hybrid rows");
 +    write_text(pack/"native_experts.txt",head+row+row);
 +    check(!load(pack,1,2,err),"duplicate mixed layer is refused");
-+    write_text(pack/"native_experts.txt","# strata native experts v7:\n"+row);
++    write_text(pack/"native_experts.txt","# strata native experts v8:\n"+row);
 +    check(!load(pack,1,2,err),"future mixed table version is refused");
 +}
  }  // namespace
  
  int main(int argc, char** argv) {
-+    if (argc==2 && std::string(argv[1])=="--mixed") { mixed_v6(); return g_fail ? 1 : 0; }
++    if (argc==2 && std::string(argv[1])=="--mixed") { mixed_v7(); return g_fail ? 1 : 0; }
      // `expert_layout_test --real PACK_DIR NATIVE_SHARD`: a real pack's native_experts.txt against its model's files
      // (headers only - check_experts_gguf reads no expert byte)
      if (argc == 4 && std::string(argv[1]) == "--real") {
@@ -623,7 +840,7 @@ index 32b6aac..9d9f823 100644
          const bool ok = strata::core::check_experts_gguf(argv[3], L, err);
          size_t split = 0;
 diff --git a/terminal/tools/iq_pack.py b/terminal/tools/iq_pack.py
-index a8dd784..4e8491a 100644
+index a8dd784..904973a 100644
 --- a/terminal/tools/iq_pack.py
 +++ b/terminal/tools/iq_pack.py
 @@ -463,6 +463,12 @@ def expert_layout(model: Model, src: pathlib.Path):
@@ -673,23 +890,23 @@ index a8dd784..4e8491a 100644
          offset += blob * n_expert
 -    if n_split:
 +    if mixed:
-+        head = ("# strata native experts v6: layer g_type u_type d_type offset blob_bytes gate_off up_off down_off "
++        head = ("# strata native experts v7: layer g_type u_type d_type offset blob_bytes gate_off up_off down_off "
 +                "[shard | gate,up,down] (n_expert %d, total %d; absolute offsets in %s)\n"
 +                % (n_expert, offset, src.name))
-+        print("mixed gate/up: native_experts.txt v6; original expert bytes unchanged")
++        print("mixed gate/up: native_experts.txt v7; original expert bytes unchanged")
 +    elif n_split:
          head = ("# strata native experts v4: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
                  "[shard | gate,up,down] (n_expert %d, total %d; absolute offsets in %s, or in the named shard "
                  "beside it - per role where the column is gate,up,down)\n" % (n_expert, offset, src.name))
 diff --git a/terminal/tools/test_iq_pack.py b/terminal/tools/test_iq_pack.py
-index 30fb07d..f91c37f 100644
+index 30fb07d..03d183c 100644
 --- a/terminal/tools/test_iq_pack.py
 +++ b/terminal/tools/test_iq_pack.py
 @@ -53,6 +53,30 @@ def write_gguf(path, tensors, split=None, arch=True):
  
  class CompatibilityTests(unittest.TestCase):
      setUpClass = require_gguf_py(unittest.TestCase)
-+    def test_mixed_experts_v6_preserve_raw_offsets_and_all_three_sizes(self):
++    def test_mixed_experts_v7_preserve_raw_offsets_and_all_three_sizes(self):
 +        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 +            source = Path(tmp) / 'mixed.gguf'
 +            writer = GGUFWriter(source, 'qwen4exp')
@@ -703,7 +920,7 @@ index 30fb07d..f91c37f 100644
 +            got = iq_pack.expert_layout(model, source)
 +            self.assertIsInstance(got, tuple)
 +            layout, text, count, total = got
-+            self.assertTrue(text.startswith('# strata native experts v6:'))
++            self.assertTrue(text.startswith('# strata native experts v7:'))
 +            row = text.splitlines()[1].split()
 +            self.assertEqual(list(map(int, row[:6])), [0, int(Q.IQ2_XS), int(Q.IQ2_S), int(Q.IQ3_XXS), 0, 256*(74+82+98)])
 +            self.assertEqual(count, 2)
@@ -731,9 +948,9 @@ index 30fb07d..f91c37f 100644
  
 -    def test_gate_and_up_must_agree_ud_iq1_s_is_refused(self):
 -        self.assertEqual(self.layout("UD-IQ1_S"), "layer 18: gate and up differ in type")
-+    def test_ud_iq1_s_mixed_layout_uses_v6(self):
++    def test_ud_iq1_s_mixed_layout_uses_v7(self):
 +        layout, text, _, _ = self.layout("UD-IQ1_S")
-+        self.assertTrue(text.startswith("# strata native experts v6:"))
++        self.assertTrue(text.startswith("# strata native experts v7:"))
 +        self.assertNotEqual(layout[18][5][0].type_id, layout[18][5][1].type_id)
  
      def test_q5_0_downs_are_packed_with_their_type_id(self):

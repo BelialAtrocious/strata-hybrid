@@ -7,9 +7,10 @@ param(
     [int]$Jobs=4
 )
 $ErrorActionPreference='Stop'
+$HipRoot=$HipRoot.Replace('\','/')
 # Run from an x64 MSVC developer shell (VS 2022 / MSVC 14.44 + Windows SDK).
 $SourceDir=(Resolve-Path $SourceDir).Path
-$pin='273191b5b308d97cb22b4b5d3c736329fe7fe9fb'
+$pin='42e8b41280aafc6976f1218a01303176905640b5'
 $head=& git -C $SourceDir rev-parse HEAD
 if($LASTEXITCODE -or $head -ne $pin){throw "Engine source must be at $pin"}
 & git -C $SourceDir apply --reverse --check (Join-Path $PSScriptRoot '0001-native-mixed-experts.patch')

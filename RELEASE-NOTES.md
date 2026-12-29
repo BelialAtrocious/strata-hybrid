@@ -1,4 +1,39 @@
-# strata-hybrid 1.4.1 · Mixed Expert Quantization
+# strata-hybrid 1.5.0 · Strata Hotfix + llama.cpp HIP 7.2
+
+- Strata 同步 `v0.1.96-rdna2-hotfix`（`42e8b41280aafc6976f1218a01303176905640b5`），更新 Wave32 优化、Fast/Strict 预设和 V2 rocBLAS 标定检查。使用 HIP SDK 7.2 编译，保留上游分发的 Strata TheRock 运行库。
+- 保留独立 gate/up 混合专家补丁，新表写 v7，旧 Hybrid v6 按列名识别，不与上游 Q4S v6 混淆。升级应使用成套引擎、打包器和启动脚本。
+- 新增可切换的 llama.cpp 后端（`b13791` / `fb89eb95f8936e56d5ca22241a37f5cb1075dadb`）。使用同版本官方服务器/CPU 程序，加上以 **HIP SDK 7.2** 自行构建的 RDNA2 插件和隔离的 7.2 DLL。**不是 Vulkan 版。**
+- llama.cpp 直接读取原始稠密或 MoE GGUF，支持多分片、GPU 层数、独立上下文/KV、可选 MoE 自动缓存、原生 WebUI、流式 API 和工具调用。不使用 Strata Pack、PLE/MTP 目录、检查点/停放缓存或 Hybrid LoRA。
+- 修复停止服务后子进程尚在清理时的端口误判，管理器等待本次 Windows 作业内的子进程退出，不结束其他程序的模型进程。
+
+## 使用
+
+下载便携版 `strata-hybrid-1.5.0.zip` 解压到新目录，或运行 `strata-hybrid-1.5.0-Setup-x64.exe`。安装包未签名，可能触发 SmartScreen。
+
+- Strata：选择 QWEN4 模型目录 → 一键配置（旧 V1 标定表需重做）→ 启动。
+- llama.cpp：选择后端 `llama.cpp` → 选择原始 GGUF 第一片 → 检查配置 → 启动。默认上下文 8192，KV `f16`，GPU 层数 `auto`；GPU 层数 `0` 为 CPU 模式。没有模型时不会自动下载。
+- API 地址默认 `http://127.0.0.1:8179/v1`。Strata 兼容 `qwen4-35b-a3b`，llama.cpp 模型名为 `strata-hybrid`。llama.cpp 目前仅允许本机监听；其采样默认值需停止后保存。
+- 两种后端均包含 `gfx1030 / gfx1031 / gfx1032`；其他 GPU 不在本版支持范围。运行无需本机安装 HIP SDK。
+- llama.cpp 监控显示原生均速/累计计数；未采集的 TTFT、硬件和请求明细不作伪造，显示 `—` 或指向原生日志。
+
+## 验证边界
+
+本次在 RX 6800 / gfx1030 上完成：
+
+- 51 项 Python 测试及中英文 WPF/双后端界面测试通过；打包器 36 项通过，1 项因 Windows 符号链接权限跳过。
+- Strata Fast、Strict 各 8 项模型/API 检查通过：算术、SSE、JSON、工具调用、WebUI、指标、重复前缀等。重复提示复用 586/591 个输入 token。
+- 原始 QWEN4 的 40 层各抽样 expert 7，CPU/GPU 校验全部通过既有 3% 相对 L1 阈值；GPU 反量化与 ggml 逐值一致。另以 IQ2_XS/IQ2_S/IQ3_XXS 合成混合专家验证不同 gate/up 类型，预填充交错布局无差异；这不等于新版 Ora 实测。
+- llama.cpp HIP 7.2 的 9 项模型/API 检查通过，并检查原生进程实际加载包内 `ggml-hip.dll`、HIP、hipBLAS 和 rocBLAS。两份原始 GGUF 的测试前后 SHA-256 不变。
+- 两个后端均通过 WPF 管理器启动、就绪监控、停止清理和停止后配置检查；修复后台监控线程直接读取 WPF 后端选择控件导致无法进入就绪状态的问题。
+- 两种原生服务器在当前单模型模式下均接受未知 `model` 标签并仍由已加载模型处理；不能依赖该字段隔离模型。llama.cpp 的 MoE 自动缓存开关已运行，但本模型完全适配显存，没有触发 CPU 专家缓存换入换出。部分 Flash Attention / conv 融合在此卡上由上游自动禁用，不作性能提升承诺。
+
+本机为 RX 6800 / gfx1030，仅有 QWEN4-35B-A3B GSQ-RCO-IQ3_XXS MoE。本次不宣称验证了稠密模型、其他 GPU、长上下文、视觉、并发、混合专家与 LoRA 联用，历史 1.4.1 的 Ora 实测也不自动代表新版结果。模型文件不修改，发布包不包含模型、适配器、个人设置、日志或派生缓存。
+
+Current build recipes and provenance: `engine-patches/README.md`, `backend/bin/BUILD.json`, `backend/llama/BUILD.json`. llama.cpp GPU execution uses HIP SDK 7.2; dense models are supported by the native GGUF route but were not available for local hardware validation.
+
+---
+
+# 1.4.1 历史发布说明 / Historical release notes
 
 **正式版（非预发布），适用于 Windows x64 / AMD RDNA2。LoRA 仍为实验功能，默认关闭。**
 

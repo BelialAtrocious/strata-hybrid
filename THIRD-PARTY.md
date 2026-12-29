@@ -1,12 +1,15 @@
 # 第三方组件
 
-发布压缩包内 `backend/` 来自 [Kickskii/Strata-gfx1031-fork](https://github.com/Kickskii/Strata-gfx1031-fork) 的 `v0.1.75.2-rdna2` 发布与后续热修，包含：
+应用和安装程序图标来自 [Niko1221/Strata](https://github.com/Niko1221/Strata/blob/5a390ff9c9b4091b4dfa290328e0588fcdf18537/app/desktop/src-tauri/icons/icon.ico)，见 [MIT 许可](licenses/Strata-MIT.txt)。
+
+`backend/` 的 Strata 组件来自 [Kickskii/Strata-gfx1031-fork](https://github.com/Kickskii/Strata-gfx1031-fork) 的 `v0.1.96-rdna2-hotfix`，沿用 Hybrid 1.4.1 的 Python 运行时、配置模板和专家配置文件，包含：
 
 | 组件 | 来源 | 说明 |
 |---|---|---|
 | Strata 引擎（`bin/strata*.exe`） | Kickskii/Strata-gfx1031-fork，基于 Niko1221/Strata、jstamagal/Strata-gfx1030、fgroo/NoTensorStrata | 遵循仓库内许可 |
 | rocBLAS / ROCm 运行时 | AMD TheRock | 遵循 ROCm 许可 |
-| `tune_rocblas.exe`、`StrataLauncher.exe` | Kickskii/Strata-gfx1031-fork | 上游热修 |
+| `tune_rocblas.exe`、`StrataLauncher.exe` | Kickskii/Strata-gfx1031-fork | 上游发行包 |
+| Onest、JetBrains Mono、Doto 字体 | 上游启动器随附 | SIL OFL，见 `backend/bin/fonts/` |
 | 转换工具与服务器（`terminal/`） | Kickskii/Strata-gfx1031-fork | 遵循仓库内许可 |
 | Python 运行时 | Python Software Foundation | PSF License |
 
@@ -18,4 +21,12 @@ strata-hybrid 管理器自身以 MIT 许可发布，见 `LICENSE`。
 
 ## 混合专家补丁 / Mixed-expert patch
 
+1.5.0 补丁基于 hotfix `42e8b41280aafc6976f1218a01303176905640b5`，使用 HIP SDK 7.2 构建；新混合索引版本为 v7，避免上游 Q4S v6 冲突。保留下述设计归属。
+
 v1.4.1 混合专家构建在既有 Kickskii RDNA2 引擎上应用 `engine-patches/0001-native-mixed-experts.patch`；基座提交、设计参考、构建设置和测试范围见 `MIXED-QUANT.md`。混合 gate/up 的独立类型和步长设计参考 MIT 许可的 [simplexai-labs/PolyStrata](https://github.com/simplexai-labs/PolyStrata)。本次未更换后端运行库，原引擎与第三方组件的许可仍适用。
+
+## llama.cpp / HIP 7.2
+
+`backend/llama/` 的服务器、WebUI 和 CPU 变体来自 [ggml-org/llama.cpp b13791](https://github.com/ggml-org/llama.cpp/releases/tag/b13791)；`ggml-hip.dll` 从相同提交 `fb89eb95f8936e56d5ca22241a37f5cb1075dadb` 使用 AMD HIP SDK 7.2 自行编译。llama.cpp 遵循 MIT，随附 LLVM OpenMP 许可。版本、目标架构及文件哈希见 `backend/llama/BUILD.json`。
+
+AMD 的 HIP/CLR、COMGR、hipBLAS、hipBLASLt、rocBLAS DLL 和设备库来自本机 HIP SDK 7.2，单独放在 `backend/llama/`，不替换 Strata 的运行库。许可见该目录 `licenses/` 和项目 `licenses/hip-7.2/`（MIT、Apache 2.0 with LLVM exceptions 等原始许可）。运行库与生成器均不包含用户模型。

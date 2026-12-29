@@ -40,16 +40,18 @@ class ReleaseTests(unittest.TestCase):
 
     def test_excludes_machine_local_settings(self):
         self.assertFalse(release.include(Path("bin/launcher_state.json")))
+        self.assertFalse(release.include(Path("bin/gfx1030-mp30-rocblas-5.8.0.efafc1c1.txt")))
 
     def test_excludes_generated_files(self):
         for name in ("bin/logs/bench.json", "terminal/tests/test_server.py",
+                     "terminal/data/projection.gguf", "bin/tests/adapter.safetensors",
                      "runtime/__pycache__/module.pyc", "bin/.gitignore",
                      "terminal/.venv/pyvenv.cfg", "bin/engine.log"):
             with self.subTest(name=name):
                 self.assertFalse(release.include(Path(name)))
 
     def test_keeps_runtime_and_licenses(self):
-        for name in ("bin/strata.exe", "runtime/python.exe",
+        for name in ("bin/strata.exe", "bin/tests/run_tests.bat", "runtime/python.exe",
                      "terminal/serve/server.py", "terminal/LICENSE"):
             self.assertTrue(release.include(Path(name)))
 

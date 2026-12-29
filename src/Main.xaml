@@ -91,8 +91,10 @@
       <TextBlock Name="ModelFile" Style="{StaticResource hint}" Margin="0,12,0,0"/>
        <TextBlock Style="{StaticResource hint}" Margin="0,10,0,0">使用顺序：① 选择模型目录　② 在「工具」页点击「一键配置」　③ 回到本页点击「启动服务」。首次配置会自动标定显卡并准备模型，约需几分钟。</TextBlock>
      </StackPanel></Border>
-      <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
-      <Border Style="{StaticResource card}"><StackPanel>
+       <Border Style="{StaticResource card}"><StackPanel><UniformGrid Name="EngineOptions" Columns="2"/><TextBlock Name="BackendHint" Style="{StaticResource hint}"/></StackPanel></Border>
+       <Border Name="LlamaCard" Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">llama.cpp · 通用 GGUF</TextBlock><StackPanel Name="LlamaPaths"/><UniformGrid Name="LlamaOptions" Columns="3"/></StackPanel></Border>
+       <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
+       <Border Name="LoraCard" Style="{StaticResource card}"><StackPanel>
        <TextBlock Style="{StaticResource heading}">LoRA 适配器 · 本地实验功能</TextBlock>
        <UniformGrid Name="LoraOptions" Columns="2"/>
        <TextBox Name="LoraPath" ToolTip="PEFT 目录、adapter_model.safetensors 或 LoRA GGUF"/>
@@ -129,7 +131,7 @@
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">模型与环境</TextBlock><WrapPanel><Button Name="Prepare">准备 GGUF…</Button><Button Name="Venv">创建 .venv</Button><Button Name="Unpack">解包运行库</Button><Button Name="Large">启用大页（管理员）</Button></WrapPanel><TextBlock Name="LargeState" Style="{StaticResource hint}" Margin="0,12,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">设备与性能</TextBlock><WrapPanel><Button Name="Device">检测设备</Button><Button Name="Parity">一致性测试</Button><Button Name="Bench">运行基准测试</Button></WrapPanel><TextBlock Style="{StaticResource hint}" Margin="0,12,0,0">基准测试需要已就绪的服务。测试报告保存在 backend\bin\logs。</TextBlock></StackPanel></Border>
     </StackPanel></ScrollViewer>
-      <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.4.0 · LoRA Preview</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork　·　v0.1.75.2-rdna2&#10;Qwen4-35B-A3B　·　RX 6800&#10;&#10;自动寻找同目录或 backend 子目录中的启动文件，也可手动选择。&#10;&#10;OpenCode 模型　strata-kickskii/qwen4-35b-a3b&#10;默认端口　8179&#10;&#10;引擎来自 Kickskii / Strata-gfx1031-fork，许可文件位于后端根目录。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
+       <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.5.0 · Dual Backend</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: strata-hybrid&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
   </Grid>
  </DockPanel>
 </Window>

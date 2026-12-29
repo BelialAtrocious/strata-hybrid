@@ -1,5 +1,7 @@
 # strata-hybrid
 
+> **1.5.0：双后端。** Strata 同步 [v0.1.96-rdna2-hotfix](https://github.com/Kickskii/Strata-gfx1031-fork/releases/tag/v0.1.96-rdna2-hotfix)，保留混合专家扩展；新增 **llama.cpp b13791 / HIP SDK 7.2**，直接运行通用稠密或 MoE GGUF。目标架构均为 `gfx1030 / gfx1031 / gfx1032`。本机仅有 QWEN4 MoE 和 RX 6800；不将其结果当作稠密模型、其他显卡或长上下文的实测结论。完整验证范围见 [发布说明](RELEASE-NOTES.md)。
+
 > **1.4.1 正式版：混合专家量化支持。** 参考 PolyStrata，为现有 RDNA2 引擎增加独立 gate/up 量化类型，包含 `gfx1030 / gfx1031 / gfx1032`，保留原始专家权重、NVFP4 KV、PLE 和 MTP。仅 RX 6800 实机验证，其他两种架构已构建但未实机验证；这是兼容性支持，不代表量化质量或速度提升。使用与限制见 [MIXED-QUANT.md](./MIXED-QUANT.md)。
 
 > **保留实验性 LoRA 支持，默认关闭。** 启动配置页可选择 PEFT / GGUF 适配器并调整强度。采用独立缓存的加载前合并，不是运行时热加载，存在重新量化误差和显存开销。使用与限制见 [LORA.md](./LORA.md)，实测摘要见 [LORA-VALIDATION.md](./LORA-VALIDATION.md)。
@@ -12,11 +14,11 @@
 
 ## 三步使用
 
-1. 解压 [Releases](../../releases) 中的压缩包，双击 `strata-hybrid.exe`。
-2. 在「启动配置」选择**模型目录**（例如 LM Studio 下载的 Qwen4-35B-A3B GSQ-RCO-IQ3_XXS 目录），切换到「工具」页点击**一键配置**。
-3. 回到「启动配置」点击**启动服务**，就绪后在 OpenCode 选择 `strata-kickskii/qwen4-35b-a3b`。
+1. 从 [Releases](../../releases) 下载 Windows x64 安装包 `*-Setup-x64.exe`，安装后从开始菜单启动。也可以解压便携版 ZIP，双击 `strata-hybrid.exe`。两种版本的配置分别保存。
+2. 选择**推理后端**：Strata 选择 QWEN4 模型目录，到「工具」页执行一键配置；llama.cpp 选择**原始 GGUF 第一片**，无需转换或 rocBLAS 标定。两种后端的上下文与 KV 选项独立。
+3. 点击**检查配置**、**启动服务**。API 地址默认为 `http://127.0.0.1:8179/v1`；Strata 模型名兼容 `qwen4-35b-a3b`，llama.cpp 为 `strata-hybrid`。切换后端前先停止当前服务。
 
-一键配置会自动完成：
+Strata 的一键配置会自动完成：
 
 - 运行库完整性检查；
 - 检测显卡并通过上游 `tune_rocblas` 生成当前显卡（如 gfx1030）的 rocBLAS 标定表；
@@ -26,7 +28,11 @@
 
 ## 功能
 
-- 启动配置可选 `nvfp4` / `q4_0` / `k8v4` / `int8` / `fp16` / `fp8`，上下文最高 512K。
+- **llama.cpp**：原始 GGUF（含多分片）直读、HIP 7.2 GPU offload 或显式 CPU 模式（GPU 层数 `0`）、原生 WebUI、OpenAI 流式 API 与工具调用。默认上下文 8192、KV `f16`；MoE 自动缓存按需开启，稠密模型无需开启。运行时 DLL 与 Strata 隔离，用户无需安装 HIP SDK。
+- llama.cpp 使用原生 `/metrics` 均速与累计计数；未提供的 TTFT、请求历史、硬件指标显示 `—`。它不使用 Strata Pack、PLE/MTP 目录、停放缓存或实验 LoRA；相关控件禁用。llama.cpp 的采样默认值需停止后保存，请求仍可自行覆盖。目前仅允许本机监听。
+- Strata Fast/Strict 按 hotfix 更新：Strict 保留精确 Wave32、MMQ 和 FP16/rocBLAS 预填充，关闭近似解码及草稿代理。旧 V1 标定表不再视为就绪，升级后需重新标定。
+
+- Strata 默认使用 `nvfp4`，按上游 WDDM 建议禁用 `int8` KV。上下文超过 262144 时自动启用 YaRN，最高 512K。
 - 原版 Fast / Strict 预设、RDNA2 内核开关、EXPDEC、PLE、MTP、内存与会话缓存设置。
 - 实时监控速度、显存、内存、常驻 KV 与最近请求。
 - 配置导入导出（管理器 JSON、原版 `launcher_state.json`、引擎 `run.json`）。
@@ -47,19 +53,24 @@
 
 ## 从源码构建
 
-需要 Windows 10/11 x64、.NET Framework 4.x（系统自带 `csc.exe`）。
+需要 Windows x64、.NET Framework 4.x（系统自带 `csc.exe`）。在干净工作目录准备上游 ZIP 和 Hybrid 1.4.1 后端（提供 Python 3.12、配置模板与专家配置文件）。导入工具校验 ZIP 的 SHA-256，要求目标目录不存在，不复制模型或用户设置。
 
 ```powershell
+$old = "$env:LOCALAPPDATA\Programs\Strata Hybrid\backend"
+& "$old\runtime\python.exe" -X utf8 .\src\import_rdna2.py "$HOME\Downloads\strata-0.1.96-rdna2-hotfix-windows-x64-hip.zip" $old --mixed-engine "<Strata build>\strata.exe" --patched-source "<Strata source>"
+& .\backend\runtime\python.exe -X utf8 .\src\import_llama.py "$HOME\Downloads\llama-b13791-bin-win-cpu-x64.zip" --hip-plugin "<llama build>\bin\ggml-hip.dll"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 ```
 
-`build.ps1` 同步 `launch.py`、`lora_support.py` 并编译 `strata-hybrid.exe`。从源码仓库构建前，需从 Release 解压后端运行时到项目的 `backend/`；源码仓库不包含它。
+原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。`build.ps1` 同步三个 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\release.ps1
 ```
+
+制作安装包：将发布 ZIP 解压到空目录，在解压目录运行 `src\build.ps1`，用 Inno Setup 6.7.3 编译 `src\installer.iss`。将 [简体中文翻译](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl) 放在解压目录的上一级。请勿直接打包日常使用的目录，以免包含本地数据。
 
 ## 目录
 
