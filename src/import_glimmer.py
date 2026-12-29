@@ -30,7 +30,7 @@ def stage(source, binary, hip, target):
         for name in ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
             shutil.copy2(project/'backend/bin'/name, out/name)
         shutil.copytree(source/'terminal', out/'terminal', ignore=shutil.ignore_patterns(
-            '.venv', '__pycache__', 'tests', 'test_*', 'conftest.py', 'bench', 'logs', '*.pyc', '*.log',
+            '.git', '.gitignore', '.venv', '__pycache__', 'tests', 'test_*', 'conftest.py', 'bench', 'logs', '*.pyc', '*.log',
             '*.gguf', '*.safetensors', '*.bin', 'gfx*-rocblas-*.txt'))
         shutil.copy2(source/'LICENSE', out/'LICENSE')
         shutil.copytree(source/'notices', out/'notices')

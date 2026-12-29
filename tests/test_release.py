@@ -104,6 +104,23 @@ class ReleaseTests(unittest.TestCase):
                     if name!='manager.json':self.assertNotIn('backend/'+name,names)
                 self.assertEqual(json.loads(archive.read('backend/manager.json')),release.DEFAULT_SETTINGS)
 
+    def test_manifest_cannot_reference_filtered_release_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            manifests={'bin':{'hybrid_mixed_experts':True,'sha256':{}},
+                       'llama':{'backend':'hip','hip_sdk':'7.2','files':{}},
+                       'glimmer':{'backend':'hip','hip_sdk':'7.2','archs':['gfx1030','gfx1031','gfx1032'],'files':{}}}
+            for folder,info in manifests.items():
+                (root/folder).mkdir();(root/folder/'BUILD.json').write_text(json.dumps(info),'utf8')
+            for folder,info in manifests.items():
+                with self.subTest(folder=folder):
+                    key='sha256' if folder=='bin' else 'files'
+                    info[key]['terminal/.gitignore']=hashlib.sha256(b'').hexdigest()
+                    (root/folder/'BUILD.json').write_text(json.dumps(info),'utf8')
+                    with patch.object(release,'backend',root),self.assertRaisesRegex(ValueError,'excluded release file'):
+                        release.verify_backends()
+                    info[key].clear();(root/folder/'BUILD.json').write_text(json.dumps(info),'utf8')
+
 
 if __name__ == "__main__":
     unittest.main()

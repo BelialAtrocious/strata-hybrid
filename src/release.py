@@ -83,16 +83,19 @@ def verify_backends():
         raise ValueError('Release requires the paired Hybrid mixed-expert engine and packer')
     for name,digest in info['sha256'].items():
         path=backend/'bin'/name
+        if not include(Path('bin')/name):raise ValueError('Strata manifest references excluded release file: '+name)
         if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Strata hash mismatch: '+name)
     llama=json.loads((backend/'llama/BUILD.json').read_text('utf8'))
     if llama.get('backend')!='hip' or llama.get('hip_sdk')!='7.2':raise ValueError('Release requires llama.cpp HIP 7.2')
     for name,digest in llama['files'].items():
+        if not include(Path('llama')/name):raise ValueError('llama.cpp manifest references excluded release file: '+name)
         if hashlib.sha256((backend/'llama'/name).read_bytes()).hexdigest()!=digest:raise ValueError('llama.cpp hash mismatch: '+name)
     glimmer=json.loads((backend/'glimmer/BUILD.json').read_text('utf8'))
     if (glimmer.get('backend')!='hip' or glimmer.get('hip_sdk')!='7.2'
             or set(glimmer.get('archs',[]))!={'gfx1030','gfx1031','gfx1032'}):
         raise ValueError('Release requires three-architecture Glimmer HIP 7.2')
     for name,digest in glimmer['files'].items():
+        if not include(Path('glimmer')/name):raise ValueError('Glimmer manifest references excluded release file: '+name)
         if hashlib.sha256((backend/'glimmer'/name).read_bytes()).hexdigest()!=digest:raise ValueError('Glimmer hash mismatch: '+name)
 
 

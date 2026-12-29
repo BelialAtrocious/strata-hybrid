@@ -1,7 +1,7 @@
 # 1.6.0-preview.1 · 三引擎预发布（仅供测试）
 
 - 保留原有 Kickskii/QWEN4，完善通用 llama.cpp 的原生投机解码、CPU/GPU 视觉及运行参数，新增独立 `strata-glimmer` / HIP SDK 7.2。
-- 78 项 Python 测试及 WPF 三引擎界面测试通过；llama.cpp 内置 MTP、CPU/GPU 两种视觉的实际图片请求、两种配置的 WPF 启停检查通过。模型测试仅代表本机 QWEN4 MoE / RX 6800。
+- 79 项 Python 测试及 WPF 三引擎界面测试通过；llama.cpp 内置 MTP、CPU/GPU 两种视觉的实际图片请求、两种配置的 WPF 启停检查通过。模型测试仅代表本机 QWEN4 MoE / RX 6800。
 - Glimmer 已完成三架构编译、5 项原生协议测试和配套 API 启动入口/参数路由检查，但**尚无真实 Muse-Glimmer 权重，不能宣称完成推理、视觉或投机性能验证**。
 - 本轮原有 Strata 的 NVFP4/KV 原生回归通过；旧的准备模型目录已不存在，未重跑完整 Fast/Strict 模型回归。原始 GGUF 和 mmproj 哈希未变。
 - GitHub Pre-release，不替代 v1.5.0 正式版。建议便携包解压到新目录，先测试 QWEN4，再提供 Muse-Glimmer 及可选的匹配 DFlash2/mmproj 做实测；不会自动下载模型。完整参数、优化复用边界及测试矩阵见 [THREE-ENGINES.md](THREE-ENGINES.md)。

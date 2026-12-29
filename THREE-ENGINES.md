@@ -66,7 +66,7 @@ RX 6800 / gfx1030，QWEN4-35B-A3B GSQ-RCO IQ3_XXS MoE（不是 Muse-Glimmer）�
 
 | 检查 | 结果与限制 |
 |---|---|
-| Python / WPF | 78 项 Python 单测通过；三引擎切换、中英文、导入、监控和全部打包/UI 默认值一致性检查通过 |
+| Python / WPF | 79 项 Python 单测通过；三引擎切换、中英文、导入、监控和全部打包/UI 默认值一致性检查通过；打包前拒绝包含已过滤文件的后端清单 |
 | llama.cpp 基线 | 9 项 API 检查通过 |
 | llama.cpp 内置 MTP | 最终 10 项通过，实际 `draft_n=71`、`draft_n_accepted=71`；证明已激活，不代表一般性能提升或采样分布/投机一致性证明 |
 | llama.cpp CPU 视觉 | 12 项通过，包括两张实际 PNG（纯红/纯蓝）识别；原生日志 `mtmd_backends: using CPU backend`，主模型 HIP 和包内 DLL 加载检查通过 |
