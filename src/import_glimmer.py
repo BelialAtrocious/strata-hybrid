@@ -5,18 +5,14 @@ import json
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
 import tempfile
 
-COMMIT = '233fe3b3d56092434d36943ce7128b102cda3534'
+from glimmer_provenance import COMMIT, validate_source
 
 
-def stage(source, binary, hip, target):
+def stage(source, binary, hip, target, wave32_repair=False, repack_reserve_repair=False):
     if target.exists():raise FileExistsError(target)
-    if subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() != COMMIT:
-        raise ValueError('Unexpected Glimmer source revision')
-    if subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain', '--', 'engine', 'terminal'], text=True).strip():
-        raise ValueError('Glimmer source must be unmodified')
+    patches = validate_source(source, wave32_repair, repack_reserve_repair)
     project = Path(__file__).resolve().parents[1]
     inspect = runpy.run_path(str(project/'engine-patches/check-fatbins.py'))['inspect']
     archs = ['gfx1030', 'gfx1031', 'gfx1032']
@@ -36,7 +32,7 @@ def stage(source, binary, hip, target):
         shutil.copytree(source/'notices', out/'notices')
         shutil.copytree(project/'licenses/hip-7.2', out/'licenses/hip-7.2')
         info = dict(repository='Niko1221/Strata', commit=COMMIT, backend='hip', hip_sdk='7.2', archs=archs,
-                    hip_bundles=bundles, qwen_patches=False,
+                    hip_bundles=bundles, qwen_patches=False, patches=patches,
                     files={p.relative_to(out).as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
                            for p in out.rglob('*') if p.is_file()})
         (out/'BUILD.json').write_text(json.dumps(info, indent=2), 'utf8')
@@ -50,5 +46,7 @@ if __name__ == '__main__':
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--hip-root', type=Path, default=Path('C:/Program Files/AMD/ROCm/7.2'))
     parser.add_argument('--target', type=Path, default=Path(__file__).resolve().parents[1]/'backend/glimmer')
+    parser.add_argument('--wave32-repair', action='store_true', help='Accept only the exact candidate Wave32 source repair')
+    parser.add_argument('--repack-reserve-repair', action='store_true', help='Also require the exact WDDM repack reserve candidate (requires --wave32-repair)')
     args = parser.parse_args()
-    stage(args.source, args.binary, args.hip_root, args.target)
+    stage(args.source, args.binary, args.hip_root, args.target, args.wave32_repair, args.repack_reserve_repair)

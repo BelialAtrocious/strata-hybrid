@@ -75,13 +75,28 @@ class ReleaseTests(unittest.TestCase):
                 (local/'BUILD.json').write_text(json.dumps(info),'utf8')
             with patch.object(release,'backend',root):
                 release.verify_backends()
+                candidate=root/'candidate-glimmer';candidate.mkdir()
+                (candidate/'strata-glimmer.exe').write_bytes(b'candidate')
+                candidate_info={'backend':'hip','hip_sdk':'7.2','archs':['gfx1030','gfx1031','gfx1032'],
+                                'files':{'strata-glimmer.exe':hashlib.sha256(b'candidate').hexdigest()}}
+                (candidate/'BUILD.json').write_text(json.dumps(candidate_info),'utf8')
+                release.verify_backends(candidate)
                 (root/'glimmer/strata-glimmer.exe').write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError,'Glimmer hash mismatch'):release.verify_backends()
+                release.verify_backends(candidate)
+                (candidate/'strata-glimmer.exe').write_bytes(b'changed candidate')
+                with self.assertRaisesRegex(ValueError,'Glimmer hash mismatch'):release.verify_backends(candidate)
                 (root/'glimmer/strata-glimmer.exe').write_bytes(b'engine')
                 info['hip_sdk']='7.1';(root/'glimmer/BUILD.json').write_text(json.dumps(info),'utf8')
                 with self.assertRaisesRegex(ValueError,'Glimmer HIP 7.2'):release.verify_backends()
 
     def test_archive_allowlist_excludes_all_engine_local_state(self):
+        self.check_archive(False)
+
+    def test_archive_uses_isolated_glimmer_and_manager_without_replacing_original(self):
+        self.check_archive(True)
+
+    def check_archive(self, isolated):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);backend=root/'backend';src=root/'src';dist=root/'dist'
             for folder in (backend,src,root/'engine-patches',root/'licenses',root/'tests'):folder.mkdir()
@@ -94,15 +109,36 @@ class ReleaseTests(unittest.TestCase):
                    'glimmer/terminal/__pycache__/server.pyc','glimmer/terminal/tests/test_server.py','glimmer/model.gguf')
             for name in (*required,*local):
                 path=backend/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('local-data','utf8')
+            for name in ('glimmer_hip_quant_probe.cu','glimmer_hip_reduce_probe.cu','glimmer_hip_attention_probe.cu'):
+                (root/'tests'/name).write_text('// diagnostic source fixture\n','utf8')
+            argv=['release.py']
+            if isolated:
+                candidate=root/'candidate-glimmer';candidate.mkdir()
+                for name in required:
+                    if not name.startswith('glimmer/'):continue
+                    path=candidate/name.removeprefix('glimmer/');path.parent.mkdir(parents=True,exist_ok=True)
+                    path.write_bytes(b'candidate glimmer')
+                (backend/'glimmer/original-only.txt').write_text('must not leak','utf8')
+                manager=root/'candidate-manager.exe';manager.write_bytes(b'candidate manager')
+                argv+=['--glimmer-runtime',str(candidate),'--manager',str(manager)]
             with patch.multiple(release,proj=root,src=src,dist=dist,backend=backend,exe=root/'strata-hybrid.exe'),\
-                    patch.object(release,'verify_backends'),patch.object(release.sys,'argv',['release.py']):
+                    patch.object(release,'verify_backends'),patch.object(release.sys,'argv',argv):
                 release.main()
             with zipfile.ZipFile(dist/('strata-hybrid-'+release.VERSION+'.zip')) as archive:
                 names=set(archive.namelist())
                 for name in required:self.assertIn('backend/'+name,names)
+                for name in ('glimmer_hip_quant_probe.cu','glimmer_hip_reduce_probe.cu','glimmer_hip_attention_probe.cu'):
+                    self.assertIn('tests/'+name,names)
                 for name in local:
                     if name!='manager.json':self.assertNotIn('backend/'+name,names)
                 self.assertEqual(json.loads(archive.read('backend/manager.json')),release.DEFAULT_SETTINGS)
+                self.assertIn('MUSE-GLIMMER-RESEARCH.md',names)
+                if isolated:
+                    self.assertEqual(archive.read('backend/glimmer/strata-glimmer.exe'),b'candidate glimmer')
+                    self.assertEqual(archive.read('strata-hybrid.exe'),b'candidate manager')
+                    self.assertNotIn('backend/glimmer/original-only.txt',names)
+                    self.assertEqual((backend/'glimmer/strata-glimmer.exe').read_text('utf8'),'local-data')
+                    self.assertEqual((root/'strata-hybrid.exe').read_text('utf8'),'fixture')
 
     def test_manifest_cannot_reference_filtered_release_files(self):
         with tempfile.TemporaryDirectory() as temp:

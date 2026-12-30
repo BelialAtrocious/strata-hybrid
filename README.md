@@ -1,6 +1,6 @@
 # strata-hybrid
 
-> **预发布：1.6.0-preview.1 三引擎。** 保留 Kickskii/QWEN4，补齐通用 llama.cpp 的 MTP/DFlash 等投机解码与 CPU/GPU 视觉设置，新增独立的 `strata-glimmer` HIP 7.2 引擎。Glimmer 已完成三架构编译和协议测试，尚缺真实 Muse-Glimmer 权重验证，**仅供测试，不替代 v1.5.0 正式版**。建议先将便携包解压到新目录。配置、构建方式和优化复用边界见 [三引擎说明](THREE-ENGINES.md)。
+> **便携预发布：1.6.0-preview.2 · Glimmer 修复候选。** 纳入原生 Glimmer Wave32 数值修复和 Windows 独显重排显存余量检查；RX 6800 上有界实模约26–38 tok/s，实际约13K上下文累积测试15/15通过。**llama.cpp 历史驱动崩溃仍未定位，不宣称已修复。** 本次仅提供 ZIP 和[研究报告](MUSE-GLIMMER-RESEARCH.md)，不制作安装包，不替代 v1.5.0 正式版。请解压到新目录；范围与风险见[发布说明](RELEASE-NOTES.md)及[三引擎说明](THREE-ENGINES.md)。
 
 > **1.5.0：双后端。** Strata 同步 [v0.1.96-rdna2-hotfix](https://github.com/Kickskii/Strata-gfx1031-fork/releases/tag/v0.1.96-rdna2-hotfix)，保留混合专家扩展；新增 **llama.cpp b13791 / HIP SDK 7.2**，直接运行通用稠密或 MoE GGUF。目标架构均为 `gfx1030 / gfx1031 / gfx1032`。本机仅有 QWEN4 MoE 和 RX 6800；不将其结果当作稠密模型、其他显卡或长上下文的实测结论。完整验证范围见 [发布说明](RELEASE-NOTES.md)。
 
@@ -16,8 +16,8 @@
 
 ## 三步使用
 
-1. 从 [Releases](../../releases) 下载 Windows x64 安装包 `*-Setup-x64.exe`，安装后从开始菜单启动。也可以解压便携版 ZIP，双击 `strata-hybrid.exe`。两种版本的配置分别保存。
-2. 选择**推理后端**：Strata 选择 QWEN4 模型目录，到「工具」页执行一键配置；llama.cpp 选择**原始 GGUF 第一片**，无需转换或 rocBLAS 标定。两种后端的上下文与 KV 选项独立。
+1. 从 [Releases](../../releases) 下载 `strata-hybrid-1.6.0-preview.2.zip`，解压到新目录，双击 `strata-hybrid.exe`。本次不提供安装包；既有正式版安装包不受影响。
+2. 选择**推理后端**：Strata 选择 QWEN4 模型目录，到「工具」页执行一键配置；llama.cpp 或 strata-glimmer 选择匹配的**原始 GGUF 第一片**，无需 Strata 转换或 rocBLAS 标定。三个后端参数独立；测试本次原生修复请选择 strata-glimmer。
 3. 点击**检查配置**、**启动服务**。API 地址默认为 `http://127.0.0.1:8179/v1`；Strata 模型名兼容 `qwen4-35b-a3b`，llama.cpp 为 `strata-hybrid`。切换后端前先停止当前服务。
 
 Strata 的一键配置会自动完成：
@@ -65,6 +65,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 ```
 
 原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。开发分支还须按 [三引擎说明](THREE-ENGINES.md) 导入 Glimmer。`build.ps1` 同步 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
+
+preview.2 使用固定 Glimmer 源码上的精确 `0002`＋`0003`，须按补丁目录的两个显式修复标志构建和导入；原版无补丁导入不会自动得到修复。打包可用 `release.ps1 -GlimmerRuntime <新导入的glimmer目录> -Manager <单独编译的管理器EXE>`，直接从隔离产物读取，不替换现有后端或管理器。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 

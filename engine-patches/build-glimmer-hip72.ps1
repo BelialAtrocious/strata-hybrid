@@ -4,12 +4,20 @@ param(
     [string]$HipRoot='C:/Program Files/AMD/ROCm/7.2',
     [string]$CMake='cmake',
     [string]$Ninja='ninja',
-    [int]$Jobs=2
+    [int]$Jobs=2,
+    [switch]$Wave32Repair,
+    [string]$Python='python',
+    [switch]$RepackReserveRepair
 )
 $ErrorActionPreference='Stop'
 $HipRoot=$HipRoot.Replace('\','/')
 $head=& git -C $SourceDir rev-parse HEAD
 if($LASTEXITCODE -or $head -ne '233fe3b3d56092434d36943ce7128b102cda3534'){throw 'Expected pinned Niko1221/Strata Glimmer source'}
+$verify=@((Join-Path $PSScriptRoot '../src/glimmer_provenance.py'),'--source',$SourceDir)
+if($Wave32Repair){$verify+='--wave32-repair'}
+if($RepackReserveRepair){$verify+='--repack-reserve-repair'}
+& $Python @verify
+if($LASTEXITCODE){throw 'Glimmer source provenance check failed'}
 $env:HIP_PATH=$HipRoot
 $env:ROCM_PATH=$HipRoot
 $env:HIP_PLATFORM='amd'

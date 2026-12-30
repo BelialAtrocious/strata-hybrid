@@ -1,4 +1,12 @@
-# 三引擎 / Three engines (1.6.0-preview.1)
+# 三引擎 / Three engines (1.6.0-preview.2)
+
+> **本次仅便携预发布**：已将下述原生两补丁候选纳入preview.2 ZIP，包含[独立研究报告](MUSE-GLIMMER-RESEARCH.md)，不制作安装包、不覆盖既有发布。其余发布时历史表保留并注明边界。llama.cpp原版插件保留，历史崩溃根因仍未定位。源码／最终打包套件104项Python及WPF检查通过；不是正式稳定版。
+
+> **研究结论（2026-12-30，非稳定版）**：下文preview.1发布时验证记录不等于当前状态。用户原始 Muse-Glimmer IQ3_XXS 已在 RX 6800/HIP 7.2 上完成原生错误复现；候选 `0002-glimmer-wave32-reduction.patch` 通过 400 项 GEMV、20 项 tile 和多组实模测试。早先 SWA q8 草稿接受率崩塌在同一旧 EXE 独立重测时未复现，默认 Split-KV／图开启也通过，不能把关闭它们认定为必要修复。注意力 CPU 参考含图重放的 1350 项通过。原生新增分段累积测试 15/15、实际最大提示 **12,976 token**；llama 目前约 6.7K，均非完整 128K／64K 验证。
+
+> **重排内存候选**：原生重排开／关同 EXE 对照均正确，但为 7.0／24.5 tok/s。独立诊断确认一次性显存预算会随 DXGI 用量／预算变化失去原有 2 GiB 余量。最小 `0003-glimmer-wddm-repack-reserve.patch` 只在 Windows 独显逐次保留原有余量；显式第二修复标志须同时选 Wave32 标志，精确验证两补丁。三架构构建、5 项协议测试、隔离导入和 756 文件哈希通过。最小源码 8K／FP16／无草稿 8/8、26.0 tok/s，实际重排 41/239；8K／双 q8／DFlash2 8/8、38.4 tok/s，实际重排 10/239，均报告余量 2.00 GiB。131072／双 q8／DFlash2／默认图与分片两个独立进程均 8/8、37.9／37.5 tok/s；累积实际约 13K 的 15 项测试亦通过、35.3 tok/s。这些 131072 配置测试实际重排 0/239，不能充当重排路径覆盖。最新 103 项 Python 及 WPF 检查通过；尚未部署。
+
+> **llama.cpp 未定位**：原始 DLL 的 64K/DFlash2/q8 在 max1 和 max3 均发生过驱动故障，FP16 及原版关闭融合的对照通过。无插桩三架构重建在融合开启时两次 8/8，但整个 DLL 与原版仅 COFF 时间戳 3 字节不同。进一步使用原始字节／时间戳，在临时目录及原目录、融合开启、一次性只读 DLL 加载观察下也均 8/8，62.78／64.06 tok/s；加载记录确认是原版 DLL。因此换构建、改时间戳、换目录或关闭融合都未被确立为必要修复；观察时序、驱动／进程状态和间歇故障仍未解释。不能宣称已修复；MMVQ 分组重排仅支持 NVIDIA，不应归因为 RX 6800 故障。本轮没有新故障／重启，未改安装、默认值或发布资产，未提交／推送；详见 `verification/muse-fix-investigation.md`。
 
 本版为 GitHub 预发布测试版，不覆盖 GitHub v1.5.0 的文件或替代其正式版地位，建议使用新目录下的便携包测试。三种引擎共用管理器、Python 和进程作业管理，但不共用模型专用参数或 GPU DLL 搜索路径。切换前先停止当前服务；每种引擎的配置独立保留。
 
@@ -58,7 +66,7 @@ git -C <upstream-source> checkout --detach 233fe3b3d56092434d36943ce7128b102cda3
 
 导入器要求新目标目录、干净的固定提交，检查三种架构，保留许可证并记录逐文件 SHA-256；不修改现有 QWEN4/llama.cpp 后端或安装目录。
 
-Glimmer 已完成 HIP 7.2 三架构编译及原生协议测试。**本机尚无 Muse-Glimmer 主模型、DFlash2 或视觉权重，因此未完成真实 Glimmer 模型推理、图像识别、投机一致性或性能测试；不能把协议单测当成这些测试。** 模型须由用户提供，不自动下载数十 GB 权重。新开关的参数映射与真实模型验证分别记录在 `tests/` 和本机 `verification/`。
+Glimmer 已完成 HIP 7.2 三架构编译及原生协议测试。**preview.1发布时没有本地Muse权重，因此当时没有实模结论；preview.2已使用用户提供的主模型和DFlash2完成本文开头及研究报告所列有界实测，但视觉和全面投机分布一致性仍未验证。** 模型须由用户提供，不自动下载数十 GB 权重。不能把协议单测当成真实任务、图像质量或一般稳定性证明。
 
 ### 当前开发验证记录
 
@@ -85,6 +93,6 @@ RX 6800 / gfx1030，QWEN4-35B-A3B GSQ-RCO IQ3_XXS MoE（不是 Muse-Glimmer）�
 # 使用 --vision gpu 可重复验证 GPU 视觉路径。
 ```
 
-## English summary
+## English summary (preview.1 release-time validation)
 
 Testing prerelease with three engines: existing QWEN4 Strata; general-purpose llama.cpp GGUF with native speculative decoding and CPU/GPU vision controls; and an independent upstream Muse-Glimmer HIP engine. All settings and GPU runtime paths are isolated. Glimmer uses its existing RDNA2 kernels, not transplanted Kickskii presets or rocBLAS tuning. It compiled for gfx1030/1031/1032 with HIP SDK 7.2 and passed native protocol tests. No local Muse-Glimmer weights are available, so real-model inference, vision, speculative correctness and performance remain unverified. Do not interpret configurable features as hardware/model validation or a speedup claim. This prerelease does not replace stable v1.5.0; test the portable archive in a new directory.

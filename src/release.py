@@ -7,7 +7,7 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import argparse, hashlib, json, os, re, sys, zipfile
 
-VERSION = "1.6.0-preview.1"
+VERSION = "1.6.0-preview.2"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj / "dist"
@@ -16,7 +16,7 @@ exe = proj / "strata-hybrid.exe"
 BACKEND_ITEMS = ("bin", "runtime", "terminal", "llama", "glimmer", "Kickskii.json", "LICENSE", "launch.py",
                  "lora_support.py", "llama_support.py", "glimmer_support.py", "expert-profile-40x256.bin")
 DOCUMENTS = ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md",
-             "THREE-ENGINES.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md")
+             "THREE-ENGINES.md", "MUSE-GLIMMER-RESEARCH.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md")
 
 DEFAULT_SETTINGS = {
     "BackendKind": "strata", "LlamaModel": "", "LlamaContext": "8192", "LlamaThreads": "6",
@@ -77,7 +77,7 @@ def engine_overrides(engine=None, build_info=None):
     return {"backend/bin/strata.exe": engine, "backend/bin/BUILD.json": build_info}
 
 
-def verify_backends():
+def verify_backends(glimmer_runtime=None):
     info=json.loads((backend/'bin/BUILD.json').read_text('utf8'))
     if not info.get('hybrid_mixed_experts'):
         raise ValueError('Release requires the paired Hybrid mixed-expert engine and packer')
@@ -90,29 +90,35 @@ def verify_backends():
     for name,digest in llama['files'].items():
         if not include(Path('llama')/name):raise ValueError('llama.cpp manifest references excluded release file: '+name)
         if hashlib.sha256((backend/'llama'/name).read_bytes()).hexdigest()!=digest:raise ValueError('llama.cpp hash mismatch: '+name)
-    glimmer=json.loads((backend/'glimmer/BUILD.json').read_text('utf8'))
+    glimmer_root=Path(glimmer_runtime) if glimmer_runtime is not None else backend/'glimmer'
+    glimmer=json.loads((glimmer_root/'BUILD.json').read_text('utf8'))
     if (glimmer.get('backend')!='hip' or glimmer.get('hip_sdk')!='7.2'
             or set(glimmer.get('archs',[]))!={'gfx1030','gfx1031','gfx1032'}):
         raise ValueError('Release requires three-architecture Glimmer HIP 7.2')
     for name,digest in glimmer['files'].items():
         if not include(Path('glimmer')/name):raise ValueError('Glimmer manifest references excluded release file: '+name)
-        if hashlib.sha256((backend/'glimmer'/name).read_bytes()).hexdigest()!=digest:raise ValueError('Glimmer hash mismatch: '+name)
+        if hashlib.sha256((glimmer_root/name).read_bytes()).hexdigest()!=digest:raise ValueError('Glimmer hash mismatch: '+name)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, help="use a separately tested release engine")
     parser.add_argument("--engine-build-info", type=Path, help="matching BUILD.json with engine SHA256")
+    parser.add_argument("--glimmer-runtime", type=Path, help="separately imported Glimmer runtime; never replaces backend/glimmer")
+    parser.add_argument("--manager", type=Path, help="separately built portable manager EXE")
     args = parser.parse_args()
     try:
         overrides = engine_overrides(args.engine, args.engine_build_info)
-        verify_backends()
+        verify_backends(args.glimmer_runtime)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    if not exe.is_file():
+    manager=args.manager if args.manager is not None else exe
+    if not manager.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
     for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe", "glimmer_support.py", "glimmer/strata-glimmer.exe"):
-        if not (backend / need).is_file():
+        path=(args.glimmer_runtime/'strata-glimmer.exe' if need=='glimmer/strata-glimmer.exe' and args.glimmer_runtime is not None
+              else backend/need)
+        if not path.is_file():
             sys.exit(f"backend incomplete: missing {need}")
     dist.mkdir(exist_ok=True)
     out = dist / f"strata-hybrid-{VERSION}.zip"
@@ -124,7 +130,7 @@ def main():
             nonlocal count
             z.write(overrides.get(arc, path), arc)
             count += 1
-        add(exe, "strata-hybrid.exe")
+        add(manager, "strata-hybrid.exe")
         for doc in DOCUMENTS:
             add(proj / doc, doc)
         add(proj / "README.md", "README.md")
@@ -136,11 +142,11 @@ def main():
         for p in src.iterdir():
             if p.is_file():add(p, "src/" + p.name)
         for p in (proj / "tests").iterdir():
-            if p.is_file() and p.suffix in (".py", ".cs", ".ps1"):
+            if p.is_file() and p.suffix in (".py", ".cs", ".ps1", ".cu", ".cuh"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
         for item in BACKEND_ITEMS:
-            path = backend / item
+            path = args.glimmer_runtime if item=='glimmer' and args.glimmer_runtime is not None else backend/item
             if path.is_file():
                 add(path, "backend/" + item)
                 continue
@@ -148,7 +154,7 @@ def main():
                 dirs[:] = [d for d in dirs if d not in ("__pycache__", "logs", ".venv")]
                 for name in files:
                     p = Path(root) / name
-                    rel = p.relative_to(backend)
+                    rel = Path(item)/p.relative_to(path)
                     if not include(rel):
                         continue
                     add(p, "backend/" + rel.as_posix())
