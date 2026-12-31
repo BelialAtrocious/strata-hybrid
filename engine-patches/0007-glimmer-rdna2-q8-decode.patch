@@ -1,0 +1,193 @@
+Opt-in single-token RDNA2 Q8 decode and short cached prompts, after patches 0002-0006.
+The 32-head, 2-KV-head, 128-dimension path keeps FP32 accumulation and softmax.
+Enable through the dot2-1536 profile. No dependency on the old dot2 split-decode path.
+
+diff --git a/engine/src/glimmer/hip/glimmer_hip_engine.cu b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+--- a/engine/src/glimmer/hip/glimmer_hip_engine.cu
++++ b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+@@ -1663,7 +1663,7 @@
+                 w.kv_part_m = w.alloc<float>(n_ml);
+                 w.kv_part_l = w.alloc<float>(n_ml);
+                 // Keep dot2 separate from the old split-decode path. Only Q8 prompts use it.
+-                if (use_prompt_dot2 && hip_pa::device_ok()) {
++                if (use_prompt_dot2 && !has_cpu_ffn && hip_pa::device_ok()) {
+                     w.pa_scratch = w.alloc<char>(hip_pa::scratch_bytes(std::max(kMaxChunk, kMaxDraft), cfg.n_kv));
+                     std::fprintf(stderr, "[glimmer] GLIMMER_PROMPT_DOT2: device %d uses Q8 prompt-only attention (global K/V %s, window K/V %s)\n",
+                                  d, kv_mode_name(global_kv_mode), kv_mode_name(swa_kv_mode));
+@@ -2376,7 +2376,11 @@
+         }
+ 
+         const bool extended_type = qt == 8 || qt == 10 || qt == 12 || qt == 19 || qt == 29 || qt == 42;
+-        if (use_prompt_i8 && (!extended_type || use_prompt_dot2) && !w.has_wmma && !is_batched_decode && T > 64 &&
++        // A cached conversation often leaves just 17..64 new tokens. The INT8 kernel
++        // already masks the final tile and can process those without unpacking full weights.
++        const bool fast_prompt = w.pa_scratch != nullptr;
++        if (use_prompt_i8 && (!extended_type || fast_prompt) && !w.has_wmma && !is_batched_decode &&
++            T > (fast_prompt ? 16 : 64) &&
+             rdna2::prompt::supported(qt, K, N)) {
+             if (!w.q8_1_valid) {
+                 glimmer_quantize_q8_1(x_f32, w.q8_1, K, T, w.stream);
+@@ -2463,7 +2467,7 @@
+         prof_op_cat = 3;
+         if (can_fused_swiglu_gemv) {
+             const bool can_quant_dn = !is_float_qtype(lw.wffn_down.qtype) && ((ff_dim & 31) == 0);
+-            const bool direct_q8_dn = can_quant_dn && w.ffn_q8_1 != nullptr &&
++            const bool direct_q8_dn = !(T == 1 && w.pa_scratch) && can_quant_dn && w.ffn_q8_1 != nullptr &&
+                                       lw.wffn_down.nvfp4_scale == 1.0f;
+             const bool time_gu = prof_ops_active && ev_op0 && w.dev == 0 && T == prof_op_t_filter;
+             if (time_gu) cudaEventRecord(ev_op0.get(), w.stream);
+@@ -2816,6 +2820,17 @@
+             if (!hip_pa::launch(static_cast<int>(lfmt), w.q, ck_ptr, cv_ptr, w.attn_out, w.d_pos, T,
+                                 cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap, attn_scale, w.pa_scratch, w.stream))
+                 throw CudaError("RDNA2 prompt attention failed");
++            return;
++        }
++
++        // Separate FP32 single-query kernel: never call the half-precision split path.
++        if (w.pa_scratch && do_split && T == 1 && lkv == KvMode::Q8_0 && !use_fast_exp2) {
++            const int parts = sw_win > 0 ? std::min(kv_splits_t1, 32) : kv_splits_t1;
++            kernels::decode_q8_w32<<<dim3(8, parts), 128, 0, w.stream>>>(
++                w.q, w.cache_k8[l], w.cache_v8[l], w.kv_part_o, w.kv_part_m, w.kv_part_l,
++                w.d_pos, sw_win, kv_cap, attn_scale, parts);
++            kernels::join_q8_w32<<<32, 128, 0, w.stream>>>(
++                w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out, parts);
+             return;
+         }
+ 
+diff --git a/engine/src/glimmer/hip/glimmer_hip_kernels.cuh b/engine/src/glimmer/hip/glimmer_hip_kernels.cuh
+--- a/engine/src/glimmer/hip/glimmer_hip_kernels.cuh
++++ b/engine/src/glimmer/hip/glimmer_hip_kernels.cuh
+@@ -1344,6 +1344,105 @@
+             *reinterpret_cast<float4*>(part_o + ml_off * kWidth + 4 * lane) = ov;
+         }
+     }
++}
++
++// T=1, one wave for a query head and a KV split. Each octet visits every
++// fourth key. Loads from nearby heads reuse K/V cache lines in L0/L1.
++__global__ void __launch_bounds__(128)
++    decode_q8_w32(const float *__restrict__ q, const int8_t *__restrict__ ck, const int8_t *__restrict__ cv,
++                  float *__restrict__ po, float *__restrict__ pm, float *__restrict__ pl, const int *__restrict__ pos,
++                  int sw, int cap, float scale, int splits) {
++    const int head = blockIdx.x * 4 + (threadIdx.x >> 5), split = blockIdx.y;
++    const int lane = threadIdx.x & 31, oct = lane >> 3, col = (lane & 7) * 16;
++    const int out = head * splits + split;
++    const int end = *pos + 1, begin = sw > 0 ? max(0, end - sw) : 0;
++    const int span = (end - begin + splits - 1) / splits;
++    const int lo = begin + span * split, hi = min(end, lo + span);
++    if (lo >= hi) {
++        if (!lane) {
++            pm[out] = -INFINITY;
++            pl[out] = 0;
++        }
++        return;
++    }
++    const int mask = sw_pow2_mask(cap), dim = (head >> 4) * 128 + col;
++    float m = -INFINITY, sum = 0.f, a[16] = {}, x[16];
++#pragma unroll
++    for (int j = 0; j < 16; ++j)
++        x[j] = q[head * 128 + col + j] * scale * 1.44269504089f;
++    for (int p = lo; p < hi; p += 4) {
++        const int row = sw_slot_fast(min(p + oct, hi - 1), cap, mask);
++        const int8_t *k = ck + size_t(row) * 272;
++        const int8_t *v = cv + size_t(row) * 272;
++        const int4 ki = *reinterpret_cast<const int4 *>(k + dim);
++        const int4 vi = *reinterpret_cast<const int4 *>(v + dim);
++        const float ks = __half2float(reinterpret_cast<const __half *>(k + 256)[dim / 32]);
++        const float vs = __half2float(reinterpret_cast<const __half *>(v + 256)[dim / 32]);
++        float s = 0;
++#pragma unroll
++        for (int j = 0; j < 16; ++j)
++            s = fmaf(x[j], float(reinterpret_cast<const int8_t *>(&ki)[j]), s);
++        s *= ks;
++#pragma unroll
++        for (int i = 1; i < 8; i *= 2)
++            s += __shfl_xor(s, i, 32);
++        if (p + oct < hi) {
++            float next = fmaxf(m, s), corr = exp2f(m - next), w = exp2f(s - next);
++            sum = fmaf(sum, corr, w);
++            m = next;
++#pragma unroll
++            for (int j = 0; j < 16; ++j)
++                a[j] = fmaf(a[j], corr, (w * vs) * float(reinterpret_cast<const int8_t *>(&vi)[j]));
++        }
++    }
++    float mx = fmaxf(m, __shfl_xor(m, 8, 32));
++    mx = fmaxf(mx, __shfl_xor(mx, 16, 32));
++    const float w = exp2f(m - mx);
++    sum *= w;
++    sum += __shfl_xor(sum, 8, 32);
++    sum += __shfl_xor(sum, 16, 32);
++    if (!lane) {
++        pm[out] = mx * 0.69314718056f;
++        pl[out] = sum;
++    }
++#pragma unroll
++    for (int j = 0; j < 16; ++j) {
++        float u = a[j] * w;
++        u += __shfl_xor(u, 8, 32);
++        u += __shfl_xor(u, 16, 32);
++        if (!oct)
++            po[out * 128 + col + j] = u;
++    }
++}
++// One block per head. Reduce up to 64 partial sums in parallel.
++__global__ void __launch_bounds__(128) join_q8_w32(const float *__restrict__ po, const float *__restrict__ pm,
++                                                   const float *__restrict__ pl, float *__restrict__ y, int splits) {
++    __shared__ float weights[64];
++    const int head = blockIdx.x, d = threadIdx.x, base = head * splits;
++    if (d < 32) {
++        float m0 = d < splits ? pm[base + d] : -INFINITY, m1 = d + 32 < splits ? pm[base + 32 + d] : -INFINITY;
++        float mx = fmaxf(m0, m1);
++#pragma unroll
++        for (int r = 1; r < 32; r *= 2)
++            mx = fmaxf(mx, __shfl_xor(mx, r, 32));
++        float a = m0 > -INFINITY ? expf(m0 - mx) : 0.f, b = m1 > -INFINITY ? expf(m1 - mx) : 0.f;
++        float sum = (d < splits ? pl[base + d] * a : 0.f) + (d + 32 < splits ? pl[base + d + 32] * b : 0.f);
++#pragma unroll
++        for (int r = 1; r < 32; r *= 2)
++            sum += __shfl_xor(sum, r, 32);
++        const float inv = sum > 0.f ? 1.f / sum : 0.f;
++        weights[d] = a * inv;
++        weights[d + 32] = b * inv;
++    }
++    __syncthreads();
++    float s = 0.f;
++#pragma unroll 8
++    for (int i = 0; i < splits; ++i) {
++        const float w = weights[i];
++        if (w != 0.f)
++            s = fmaf(w, po[(base + i) * 128 + d], s);
++    }
++    y[head * 128 + d] = s;
+ }
+ 
+ // Split-KV online-softmax merge (Stage 2).
+diff --git a/engine/src/glimmer/hip/glimmer_hip_quant.cu b/engine/src/glimmer/hip/glimmer_hip_quant.cu
+--- a/engine/src/glimmer/hip/glimmer_hip_quant.cu
++++ b/engine/src/glimmer/hip/glimmer_hip_quant.cu
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <type_traits>
+ 
+@@ -3898,7 +3899,15 @@
+                 }
+             }
+         } else if (tc == 1) {
+-            if (N >= 8192) {
++            // The opt-in RDNA2 profile uses one output row per wave, four waves per block.
++            static const bool single_row = [] {
++                const char* flag = std::getenv("GLIMMER_PROMPT_DOT2");
++                return flag && std::strcmp(flag, "1") == 0;
++            }();
++            if (single_row && T == 1) {
++                pdl::launch(k_glimmer_gemv_q8_1<QT, 1, 1, 4, SWIGLU_UP>, dim3(static_cast<unsigned>((N + 3) / 4)),
++                            dim3(128), 0, stream, W, xt, yt, 1, N, K);
++            } else if (N >= 8192) {
+                 pdl::launch(k_glimmer_gemv_q8_1<QT, 1, 2, 8, SWIGLU_UP>, dim3(static_cast<unsigned>((N + 15) / 16)), dim3(256), 0, stream, W, xt, yt, 1, N, K);
+             } else if (N > 1024) {
+                 pdl::launch(k_glimmer_gemv_q8_1<QT, 1, 2, 4, SWIGLU_UP>, dim3(static_cast<unsigned>((N + 7) / 8)), dim3(128), 0, stream, W, xt, yt, 1, N, K);

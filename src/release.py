@@ -5,16 +5,16 @@ Excludes model weights, prepared model artifacts (pack, mtp, dense/trunk),
 logs and machine-local settings; those are created by one-click setup.
 """
 from pathlib import Path
-import argparse, hashlib, json, os, re, sys, zipfile
+import argparse, hashlib, json, os, re, runpy, sys, zipfile
 
-VERSION = "1.6.0-preview.2"
+VERSION = "1.6.0-preview.3"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj / "dist"
 backend = proj / "backend"
 exe = proj / "strata-hybrid.exe"
-BACKEND_ITEMS = ("bin", "runtime", "terminal", "llama", "glimmer", "Kickskii.json", "LICENSE", "launch.py",
-                 "lora_support.py", "llama_support.py", "glimmer_support.py", "expert-profile-40x256.bin")
+BACKEND_ITEMS = ("bin", "runtime", "terminal", "llama", "Kickskii.json", "LICENSE", "launch.py",
+                 "lora_support.py", "llama_support.py", "expert-profile-40x256.bin")
 DOCUMENTS = ("使用说明.md", "USER-GUIDE.md", "CACHE-PORTING.md", "LORA.md", "LORA-VALIDATION.md", "MIXED-QUANT.md",
              "THREE-ENGINES.md", "MUSE-GLIMMER-RESEARCH.md", "RELEASE-NOTES.md", "LICENSE", "THIRD-PARTY.md")
 
@@ -22,13 +22,13 @@ DEFAULT_SETTINGS = {
     "BackendKind": "strata", "LlamaModel": "", "LlamaContext": "8192", "LlamaThreads": "6",
     "LlamaGpuLayers": "auto", "LlamaKV": "f16", "LlamaMoeCache": "关闭", "RdnaPreset": "auto",
     "LlamaFlash": "auto", "LlamaBatch": "2048", "LlamaUbatch": "512", "LlamaParallel": "1",
-    "LlamaVision": "off", "LlamaProjector": "", "LlamaImageTokens": "1024",
+    "LlamaVision": "off", "LlamaProjector": "", "LlamaImageTokens": "1024", "LlamaGlimmerEmbedding": "auto",
     "LlamaSpecType": "none", "LlamaDraftModel": "", "LlamaDraftMax": "3", "LlamaDraftMin": "0",
     "LlamaDraftGpuLayers": "auto", "LlamaDraftThreads": "6", "LlamaDraftPMin": "0", "LlamaDraftSampling": "greedy",
     "GlimmerModel": "", "GlimmerContext": "8192", "GlimmerKV": "auto", "GlimmerSwaKV": "auto",
     "GlimmerDrafting": "off", "GlimmerDraftModel": "", "GlimmerDraftK": "7", "GlimmerSuffix": "auto",
     "GlimmerHostSelector": "auto", "GlimmerCpuFfn": "auto", "GlimmerVision": "off", "GlimmerProjector": "",
-    "GlimmerSlotCache": "0", "GlimmerRdna2Attention": "0",
+    "GlimmerSlotCache": "0", "GlimmerRdna2Attention": "0", "GlimmerPrefill": "standard", "GlimmerLongPrefillDuty": "30",
     "Context": "262144", "Resident": "32768", "KV": "nvfp4", "Reserve": "1536",
     "Spec": "3", "Threshold": "0.5", "Effort": "high", "Budget": "0",
     "Vision": "开启", "Threads": "6", "Port": "8179",
@@ -47,18 +47,45 @@ DEFAULT_SETTINGS = {
 
 
 def include(rel: Path) -> bool:
-    parts = rel.parts
+    parts = tuple(part.lower() for part in rel.parts)
+    if rel.anchor or '..' in parts or ':' in str(rel):return False
     if 'tests' in parts and parts[:2] != ('bin', 'tests'):
         return False
     if any(p in ("__pycache__", "logs", ".venv", ".git") for p in parts):
         return False
-    if rel.name in ("launcher_state.json", ".gitignore"):
+    if rel.name.lower() in ("launcher_state.json", ".gitignore", ".env", "auth.json", "credentials.json", "opencode.json",
+                            "manager.json", "request.json", "run.json", "run.glimmer.json", "run.shared-settings.json",
+                            "run.glimmer.shared-settings.json"):
         return False
-    if re.fullmatch(r'gfx[0-9a-f]+-mp\d+-rocblas-.*\.txt', rel.name):
+    if re.fullmatch(r'gfx[0-9a-f]+-mp\d+-rocblas-.*\.txt', rel.name, re.I):
         return False  # Hardware-local tuning must be generated on the receiving machine.
     if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new", ".gguf", ".safetensors"):
         return False
     return True
+
+
+def manifest_paths(engine, files):
+    """Return only canonical, distinct paths from the engine import manifest."""
+    seen = {'build.json'}
+    for name in files:
+        rel = Path(name)
+        key = name.casefold()
+        if (not rel.parts or rel.as_posix() != name or not include(Path(engine)/rel)
+                or key in seen or any(p.endswith((' ', '.')) for p in rel.parts)):
+            raise ValueError(f'{engine} manifest references an invalid or excluded release file: {name}')
+        seen.add(key)
+    return sorted(files)
+
+
+def verify_glimmer_release(info):
+    provenance = runpy.run_path(str(src/'glimmer_provenance.py'))
+    if (info.get('repository') != 'Niko1221/Strata' or info.get('commit') != provenance['COMMIT']
+            or info.get('patches') != provenance['release_patches']()):
+        raise ValueError('Glimmer source or patch list does not match this release')
+    bundles = info.get('hip_bundles', {})
+    digest = info['files'].get('strata-glimmer.exe')
+    if not digest or bundles.get('sha256') != digest or bundles.get('all_bundles_have_all_archs') is not True:
+        raise ValueError('Glimmer bundle inspection does not match its executable')
 
 
 def engine_overrides(engine=None, build_info=None):
@@ -87,17 +114,18 @@ def verify_backends(glimmer_runtime=None):
         if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Strata hash mismatch: '+name)
     llama=json.loads((backend/'llama/BUILD.json').read_text('utf8'))
     if llama.get('backend')!='hip' or llama.get('hip_sdk')!='7.2':raise ValueError('Release requires llama.cpp HIP 7.2')
-    for name,digest in llama['files'].items():
-        if not include(Path('llama')/name):raise ValueError('llama.cpp manifest references excluded release file: '+name)
+    for name in manifest_paths('llama', llama['files']):
+        digest=llama['files'][name]
         if hashlib.sha256((backend/'llama'/name).read_bytes()).hexdigest()!=digest:raise ValueError('llama.cpp hash mismatch: '+name)
     glimmer_root=Path(glimmer_runtime) if glimmer_runtime is not None else backend/'glimmer'
     glimmer=json.loads((glimmer_root/'BUILD.json').read_text('utf8'))
     if (glimmer.get('backend')!='hip' or glimmer.get('hip_sdk')!='7.2'
             or set(glimmer.get('archs',[]))!={'gfx1030','gfx1031','gfx1032'}):
         raise ValueError('Release requires three-architecture Glimmer HIP 7.2')
-    for name,digest in glimmer['files'].items():
-        if not include(Path('glimmer')/name):raise ValueError('Glimmer manifest references excluded release file: '+name)
+    for name in manifest_paths('glimmer', glimmer['files']):
+        digest=glimmer['files'][name]
         if hashlib.sha256((glimmer_root/name).read_bytes()).hexdigest()!=digest:raise ValueError('Glimmer hash mismatch: '+name)
+    verify_glimmer_release(glimmer)
 
 
 def main():
@@ -140,13 +168,22 @@ def main():
             if p.is_file() and p.suffix in (".patch", ".md", ".ps1", ".py"):
                 add(p, "engine-patches/" + p.name)
         for p in src.iterdir():
-            if p.is_file():add(p, "src/" + p.name)
+            if p.is_file() and (p.suffix in ('.cs','.ico','.iss','.ps1','.py','.ts','.xaml')
+                                or p.name in ('English.json','opencode.example.json')):
+                add(p, "src/" + p.name)
         for p in (proj / "tests").iterdir():
             if p.is_file() and p.suffix in (".py", ".cs", ".ps1", ".cu", ".cuh"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
         for item in BACKEND_ITEMS:
-            path = args.glimmer_runtime if item=='glimmer' and args.glimmer_runtime is not None else backend/item
+            path = backend/item
+            if item == 'llama':
+                files = json.loads((path/'BUILD.json').read_text('utf8'))['files']
+                for required in ('llama-server.exe','ggml-hip.dll'):
+                    if required not in files:sys.exit(f'llama.cpp manifest missing {required}')
+                for name in ['BUILD.json', *manifest_paths(item, files)]:
+                    add(path/name, 'backend/llama/'+name)
+                continue
             if path.is_file():
                 add(path, "backend/" + item)
                 continue
@@ -160,6 +197,18 @@ def main():
                     add(p, "backend/" + rel.as_posix())
     size = out.stat().st_size / 1024 / 1024
     print(f"{out}  {size:.1f} MiB  {count} files")
+    # An overlay for either package. Only include files in the verified manifest;
+    # an installed runtime may also contain local tokenizer or server state.
+    glimmer = args.glimmer_runtime or backend/'glimmer'
+    files = json.loads((glimmer/'BUILD.json').read_text('utf8'))['files']
+    for required in ('strata-glimmer.exe','terminal/serve/server.py','LICENSE','amdhip64_7.dll'):
+        if required not in files:sys.exit(f'Glimmer manifest missing {required}')
+    addon = dist/f'strata-glimmer-{VERSION}.zip'
+    with zipfile.ZipFile(addon, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.write(backend/'glimmer_support.py','backend/glimmer_support.py')
+        for name in ['BUILD.json', *manifest_paths('glimmer', files)]:
+            z.write(glimmer/name, 'backend/glimmer/'+name)
+    print(f'{addon}  {addon.stat().st_size/1024/1024:.1f} MiB  {len(files)+2} files')
 
 
 if __name__ == "__main__":

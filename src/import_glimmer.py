@@ -5,14 +5,19 @@ import json
 from pathlib import Path
 import runpy
 import shutil
+import sys
 import tempfile
 
+if __name__ == '__main__':
+    # The embedded runtime in isolated mode omits this script's directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from glimmer_provenance import COMMIT, validate_source
 
 
-def stage(source, binary, hip, target, wave32_repair=False, repack_reserve_repair=False):
+def stage(source, binary, hip, target, wave32_repair=False, repack_reserve_repair=False, prompt_gemm=False,
+          prompt_int8=False, prompt_dot2=False, q8_decode=False, sampled_decode=False):
     if target.exists():raise FileExistsError(target)
-    patches = validate_source(source, wave32_repair, repack_reserve_repair)
+    patches = validate_source(source, wave32_repair, repack_reserve_repair, prompt_gemm, prompt_int8, prompt_dot2, q8_decode, sampled_decode)
     project = Path(__file__).resolve().parents[1]
     inspect = runpy.run_path(str(project/'engine-patches/check-fatbins.py'))['inspect']
     archs = ['gfx1030', 'gfx1031', 'gfx1032']
@@ -48,5 +53,11 @@ if __name__ == '__main__':
     parser.add_argument('--target', type=Path, default=Path(__file__).resolve().parents[1]/'backend/glimmer')
     parser.add_argument('--wave32-repair', action='store_true', help='Accept only the exact candidate Wave32 source repair')
     parser.add_argument('--repack-reserve-repair', action='store_true', help='Also require the exact WDDM repack reserve candidate (requires --wave32-repair)')
+    parser.add_argument('--prompt-gemm', action='store_true')
+    parser.add_argument('--prompt-int8', action='store_true')
+    parser.add_argument('--prompt-dot2', action='store_true')
+    parser.add_argument('--q8-decode', action='store_true')
+    parser.add_argument('--sampled-decode', action='store_true')
     args = parser.parse_args()
-    stage(args.source, args.binary, args.hip_root, args.target, args.wave32_repair, args.repack_reserve_repair)
+    stage(args.source, args.binary, args.hip_root, args.target, args.wave32_repair, args.repack_reserve_repair,
+          args.prompt_gemm, args.prompt_int8, args.prompt_dot2, args.q8_decode, args.sampled_decode)

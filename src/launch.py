@@ -118,13 +118,37 @@ def check_expert_engine(pack):
         raise ValueError(message('此 Pack 需要带混合专家补丁的 Hybrid 引擎，上游原版 0.1.96 无法读取',
                                  'This pack requires the Hybrid mixed-expert engine; upstream 0.1.96 cannot read it'))
 
+def check_glimmer_profile(backend):
+    # An older executable can silently ignore the new long-prefill pacing option.
+    # Compare to the patch shipped with this manager, including for --check/export.
+    import hashlib
+    patch='0008-glimmer-rdna2-sampled-decode.patch'
+    exe='strata-glimmer.exe'
+    local=backend/'glimmer'
+    try:
+        manifest=json.loads(load(local/'BUILD.json'))
+        expected=hashlib.sha256((backend.parent/'engine-patches'/patch).read_bytes()).hexdigest()
+        if manifest['patches'][-1]=={'name':patch,'sha256':expected}:
+            with (local/exe).open('rb') as stream:
+                if hashlib.file_digest(stream,'sha256').hexdigest()==manifest['files'][exe]:return
+    except (OSError,ValueError,KeyError,TypeError,IndexError):
+        pass
+    raise ValueError(message('dot2-1536 需要匹配的 strata-glimmer 引擎。请重新解压同版本主包与附加包。',
+                             'dot2-1536 requires a matching strata-glimmer engine. Extract the same version of both archives again.'))
+
+
 def prepare(settings,export=None):
     backend=settings.get('BackendKind','strata')
     if backend not in ('strata','llama.cpp','strata-glimmer'):raise ValueError('Unknown inference backend')
     if backend in ('llama.cpp','strata-glimmer'):
         sys.path.insert(0,str(root))
         if backend=='llama.cpp':from llama_support import config,run
-        else:from glimmer_support import config,run
+        else:
+            if not (root/'glimmer_support.py').is_file() or not (root/'glimmer/strata-glimmer.exe').is_file():
+                raise ValueError(message('请将同版本 strata-glimmer 附加包解压至管理器所在目录。',
+                                         'Extract the matching strata-glimmer add-on next to the manager.'))
+            if settings.get('GlimmerPrefill')=='dot2-1536':check_glimmer_profile(root)
+            from glimmer_support import config,run
         cfg=config(root,settings)
         if export:write(export,json.dumps(cfg,ensure_ascii=False,indent=2))
         elif '--check' in sys.argv:print(json.dumps(cfg,ensure_ascii=False),flush=True)

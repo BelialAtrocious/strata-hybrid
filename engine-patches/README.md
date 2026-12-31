@@ -1,6 +1,50 @@
-# Native mixed-expert patch
+# RDNA2 engine builds and patches
 
 For the independent Glimmer HIP 7.2 backend, use `build-glimmer-hip72.ps1` against pinned Niko1221/Strata `233fe3b3d56092434d36943ce7128b102cda3534`; default builds require unmodified source. The opt-in candidate repair is described below. Do **not** apply `0001-native-mixed-experts.patch`. See `../THREE-ENGINES.md` for integration and untested real-model boundaries.
+
+### Reproduce the optional Glimmer add-on (preview.3)
+
+Run in an x64 MSVC developer shell from this repository's root. Install Git, Python, CMake, Ninja and HIP SDK 7.2 first. Use a separate, clean checkout of the upstream project. Keep build and import directories outside it. The example expects `..\Strata` to be that checkout; it leaves the current manager and all three installed engines in place.
+
+```powershell
+$up = (Resolve-Path ..\Strata).Path
+$build = Join-Path (Split-Path $up) 'build-glimmer-preview3'
+$stage = Join-Path (Split-Path $up) 'stage-glimmer-preview3'
+if ((git -C $up status --porcelain) -or $LASTEXITCODE) { throw 'Use a clean Strata checkout' }
+git -C $up checkout --detach 233fe3b3d56092434d36943ce7128b102cda3534
+if ($LASTEXITCODE) { throw 'Pinned revision unavailable' }
+foreach ($n in 2..8) {
+    $patch = Get-Item ('.\engine-patches\{0:d4}-glimmer-*.patch' -f $n) -ErrorAction Stop
+    # The pinned tree contains a mix of CRLF and LF blobs.
+    git -C $up -c core.autocrlf=true apply --whitespace=error $patch.FullName
+    if ($LASTEXITCODE) { throw "Cannot apply $patch" }
+}
+.\engine-patches\build-glimmer-hip72.ps1 -SourceDir $up -BuildDir $build `
+    -Wave32Repair -RepackReserveRepair -PromptGemm -PromptInt8 -PromptDot2 -Q8Decode -SampledDecode
+python -I -X utf8 .\src\import_glimmer.py --source $up --binary "$build\strata-glimmer.exe" --target $stage `
+    --wave32-repair --repack-reserve-repair --prompt-gemm --prompt-int8 --prompt-dot2 --q8-decode --sampled-decode
+if ($LASTEXITCODE) { throw 'Glimmer import failed' }
+```
+
+The switches check the selected patches, in order, against the pinned files. The importer requires a new destination, inspects the HIP bundles, copies the matching terminal and runtime, and writes `BUILD.json`. For a release, `src/release.py` checks the ordered patch hashes, architecture list, executable digest and runtime file hashes. Keep the build log with the artifacts; manifest checks alone cannot prove how a binary was built.
+
+- `0002` and `0003` repair the Wave32 reduction and protect WDDM headroom. `0004` and `0005` enable optional prompt matrix multiplication, including the upstream INT8 implementation credited in [THIRD-PARTY.md](../THIRD-PARTY.md).
+- `0006` separates Q8 prompt attention from the old, incorrect split decode. `0007` adds FP32 Wave32 decode. `0008` extends it to 1–4 queries, specializes small IQ/K projections, fuses the attention merge, gate and Q8_1 quantization where supported, and limits top-k sorting. Under `dot2-1536`, the CPU sampler can verify one proposed suffix token per round. The second draw requires a matching first sample and room to continue. Drafting, penalties and ZE use their existing paths.
+- The old tiled prompt projection produced non-finite values in a narrow Q4_K stress case (K=6656, N=64, T=1536). `0008` routes Q4_K projections with fewer than 256 output rows through independent dot products. The test model has Q4_K output widths of 4096 and 6656. The probe covers both the small test widths and these model widths, with poisoned buffers and a nonblocking stream for repeat checks.
+- On eligible single-GPU systems the engine can reuse scratch buffers and losslessly pack BF16 input embeddings on the device. If HIP or WDDM reports insufficient room it retains the host table. Check for `device BF16 embeddings` in the engine log. `gpu_emb=1` alone can also describe mapped host memory.
+- For more than 8,192 uncached text tokens the launcher's `dot2-1536` profile sets `GLIMMER_LONG_PREFILL_DUTY=30` by default. On the single-GPU, non-paged path without CPU FFN or drafting, chunks larger than 64 tokens pause every two layers. Short chunks and other modes fall back to pauses between chunks. Host waits stay outside decode graph capture. This reduces sustained load and delays the first token; monitor temperatures separately.
+
+**Numerical checks.** Build each probe separately with `tests/build_glimmer_quant_probe.ps1 -SourceDir $up -BuildDir $build -Output <unique.exe>` and the switches below. Put the matching HIP runtime on the process PATH. For the two projection probes set `$env:GLIMMER_PROMPT_DOT2='1'` in a test shell. Run probes sequentially. The hardware measurements cover gfx1030 only.
+
+| Extra build flags | Arguments to the resulting EXE | Coverage on RX 6800 |
+|---|---|---|
+| none | `<model.gguf>` and separately `<model.gguf> --mixed-graphs` | 13 formats; 400 GEMV and 20 tile checks; 2,648 mixed cases, each replayed twice |
+| `-PromptInt8` | `<model.gguf>` | 272 prompt projection comparisons, including T=1536, plus 40 bitwise Q4_K repeat checks |
+| `-AttentionOnly -PromptDot2` | `--prefill` | 62 cases with explicit FP16 rounding in the reference; maximum relative RMSE 3.73×10⁻⁵ or less |
+| `-AttentionOnly -Q8Decode` | `--graphs` | 3,600 FP32 attention comparisons, including sliding windows and wraparound; maximum relative RMSE below 10⁻⁶ |
+| `-EmbeddingOnly` | `<model.gguf>` | All 65,536 BF16 bit patterns, an exceptional-exponent mix, and the 1,344,831,488-value input table; 21 exact normalized gather comparisons |
+
+`python tests/glimmer_sample_probe.py --source $up --compiler 'C:\Program Files\AMD\ROCm\7.2\bin\clang++.exe'` compares 3,024 samples and RNG states to the pinned source, plus 64 proposal, rejection and end-token cases. For end-to-end tests see [THREE-ENGINES.md](../THREE-ENGINES.md). The older measurements below refer to earlier builds.
 
 ### Candidate native Glimmer numerical repair (preview.2 portable)
 
@@ -37,6 +81,8 @@ For bounded larger-occupancy diagnostics, `tests/run_muse_regression.py --contex
 Additional minimal8192/full-q8/DFlash2/default-split/default-graphs test passes8/8 at38.4tok/s,243/259 accepted, with **10/239 actually repacked,+0.16GiB,2.00GiB reported free**. This covers repack+draft+q8 together, not just enabled-but-skipped repacking. Larger actual occupancy results follow below. Optional Windows-only `--capture-modules` saves one read-only loaded-module path/base snapshot after ready; it does not synchronize kernels, but may alter startup timing. Full suite now passes103 Python tests plus WPF checks.
 
 That bounded native growth test completes15/15, **actual maximum12976 prompt tokens**,35.3tok/s,241/266 drafts accepted; global/SWA q8, DFlash2 and default graphs/splits stay enabled. Startup repacks0/239 at131072 configured context. This is larger real occupancy, not full128K or a general long-range recall/quality evaluation; the marker repeats in each chunk. No fault/reset. Original installation/settings/releases remain untouched.
+
+## Strata-Qwen mixed-expert patch
 
 Apply `0001-native-mixed-experts.patch` to Kickskii/Strata-gfx1031-fork `v0.1.96-rdna2-hotfix` (`42e8b41280aafc6976f1218a01303176905640b5`). Older measurements in `MIXED-QUANT.md` refer to Hybrid 1.4.1; see `../RELEASE-NOTES.md` for current validation.
 

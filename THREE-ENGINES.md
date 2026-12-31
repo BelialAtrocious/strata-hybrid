@@ -1,4 +1,81 @@
-# 三引擎 / Three engines (1.6.0-preview.2)
+# 引擎说明 / Engines (1.6.0-preview.3)
+
+## 主包与原生 Glimmer 附加包
+
+主包和安装版均包含 Strata-Qwen 和 llama.cpp。使用 llama.cpp 加载 Muse-Glimmer 时无需附加包。要测试独立引擎，请退出管理器，将同版本 `strata-glimmer-1.6.0-preview.3.zip` 解压至 `strata-hybrid.exe` 所在目录。确认存在 `backend/glimmer/strata-glimmer.exe` 和 `backend/glimmer_support.py`，再启动管理器。附加包依赖主包的 Python 环境。移除时先停止服务，切换回主包引擎并保存，退出管理器后只移走上述 `backend/glimmer` 目录及 `backend/glimmer_support.py`。卸载程序不会删除手动解压的附加包。
+
+升级便携版请使用新目录。选择 `dot2-1536` 时，启动器将 `backend/glimmer/BUILD.json` 中的最后一项补丁与主包 `engine-patches/0008-glimmer-rdna2-sampled-decode.patch` 比对，再核对原生 EXE 的 SHA256。旧引擎可能忽略暂停设置，因此缺文件或版本不符时会阻止启动。自编译时请同步更新补丁、构建清单和二进制文件。
+
+引擎管理参考 [KVMem 的多后端设计](https://github.com/kvmem/kvmem/blob/master/docs/multi-backend.md)：管理器统一处理启动和停止，各后端在自己的进程里加载模型、运行库和 KV 缓存。切换前先停止当前服务。缓存命中数来自当前引擎的 API；不能跨引擎复用，也未移植 KVMem 的 RAM / SSD 活跃 KV 分层。Strata-Qwen 保留 Kickskii 分支的专家缓存、PLE、MTP 和 rocBLAS 标定。原生 Glimmer 的稠密投影和注意力按自身权重布局单独验证，不能直接套用 Qwen 的优化开关。
+
+OpenCode V2：将 `src/opencode.example.json` 的 `providers.strata-hybrid` 合并到已有的 `~/.config/opencode/opencode.json`。按需将 `src/opencode-strata-hybrid.ts` 复制到 `~/.config/opencode/plugins/strata-hybrid/index.ts`。插件检查模型并让后端管理采样参数和输出上限。示例使用本机 8179 端口，Glimmer 上下文 131072；使用其他端口请同时修改两处地址，使用其他上下文时同步更新模型限制。长输入可能需要等待十多分钟，示例将此 provider 的 `headerTimeout` 和 `chunkTimeout` 均设为 1800000 毫秒。切换模型后新建会话。
+
+- 选择与 `/v1/models` 相符的模型。Muse-Glimmer 的 `reasoning_effort` 支持 `low`、`medium`、`high`、`xhigh`，对应模板强度 8、32、256、512。这些数值不限制实际思考 token 数。管理器中的 `none` 对 Glimmer 按 `low` 处理。请求指定档位时优先于默认值。
+- RX 6800 上，llama.cpp 的 Muse-Glimmer GPU 路径已拦截 `q8_0` KV 与 `draft-dflash2` 的组合。已测试的配置为 131072 上下文、`q8_0` KV、batch 384、microbatch 128、投机解码 `none`。关闭草稿、检查点、算子融合或单独禁用 SDMA 时仍发生过 HIP 超时。当前启动器保留前缀和检查点复用，仅为该模型的 GPU Q8 服务子进程设置 `PAL_DISABLE_SDMA=1`、`GPU_MAX_HW_QUEUES=2`、`AMD_SERIALIZE_COPY=3`，限制硬件队列数并在复制前后等待完成。[HIP 7.2 环境变量说明](https://rocm.docs.amd.com/projects/HIP/en/docs-7.2.0/reference/env_variables.html)。这些措施可能影响吞吐，超时原因尚未确定。
+- llama.cpp 的 `53/53` 层卸载不包括默认映射在 CPU 的输入嵌入表。显存足够时将“Glimmer 输入嵌入”设为 `ROCm0` 可指定 `--override-tensor ^token_embd\.weight$=ROCm0`。本机 IQ3_XXS 的设备权重缓冲区从 9465 MiB 增至 12030 MiB；双 Q8 KV 占约 931 MiB。该选择可能妨碍自动分层，默认 `auto`。CPU 模式和其他架构不应用此选项。
+- 构建原生 Glimmer 时，在 `Niko1221/Strata@233fe3b3d56092434d36943ce7128b102cda3534` 依次应用 `engine-patches/0002` 至 `0008`，构建脚本增加 `-Wave32Repair -RepackReserveRepair -PromptGemm -PromptInt8 -PromptDot2 -Q8Decode -SampledDecode`，导入脚本增加 `--wave32-repair --repack-reserve-repair --prompt-gemm --prompt-int8 --prompt-dot2 --q8-decode --sampled-decode --target <新目录>`。这些选项验证已应用的补丁。`0005` 采用[上游 INT8 内核](https://github.com/Niko1221/Strata/blob/03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh)和本地调度，MIT 许可随补丁及运行库提供。[完整命令和数值测试](engine-patches/README.md)。
+- 原生版 `GlimmerPrefill` 默认 `standard`。其余三个选项都要求全局和滑窗 KV 设为 `q8_0`，上下文不超过 131072，并关闭 IQ 重排。`fp32-512` 和 `int8-512` 使用 FP32 分块注意力，后者启用 INT8 提示投影。`dot2-1536` 为 RX 6800 实验选项，扩展 INT8 投影支持，使用 1536 分块及带 FP16 舍入的 dot2 提示注意力。开启草稿或手动指定 CPU FFN 层数大于零时退回 `int8-512`。旧版导致乱码的 dot2 解码路径始终关闭，Q8 单步解码沿用 FP32 注意力。
+- `tests/build_glimmer_quant_probe.ps1 -AttentionOnly` 编译 FP32 注意力探针，加 `-PromptDot2` 编译独立的预填充探针。两者以 `--prefill` 运行；后者在 CPU 参考中按内核规则对查询、概率和反量化后的 V 做 FP16 舍入，误差门槛保持不变。两种精度的输出可能不同。使用 `-PromptInt8` 单独编译 gfx1030 投影探针，以本地 GGUF 路径为参数运行。
+- `0007` 在 `dot2-1536` 档为单步解码启用独立的 FP32 Wave32 内核，按 32 个查询头、2 个 KV 头和 128 维处理 Q8 缓存。17–64 个新增 token 可使用 INT8 短提示投影。用 `-AttentionOnly -Q8Decode` 编译独立探针并带 `--graphs` 运行，覆盖空分片、滑窗、环形缓存和图重放。
+- `0008` 在该档为 1–4 个查询使用 FP32 Wave32 解码，针对单、双 token 优化 IQ/K 投影。小 top_k 采样只保留前 k+1 项，遇到影响次序的同分项回退。采样时 `suffix` 可用已有文本预测下一个 token，只有模型采样命中且未结束才采样第二行。此路径要求单卡、无草稿、无惩罚、未启用 ZE，收益随文本重复程度变化。将 `suffix` 设为 `0` 可关闭预测。
+- `dot2-1536` 在满足条件的 Windows 独显上复用已结束计算的工作区，并尝试将 BF16 输入嵌入无损压缩后放入显存。每组 256 个数只对指数编码，符号和尾数原样保留；不可压缩的组使用原始值。当前 IQ3_XXS 实测从 2565 MiB 缩至约 1730 MiB。单卡、双 Q8、无草稿、无 CPU FFN、非分页、固定 KV、无 GPU 视觉时才尝试。HIP 和 WDDM 在分配前后均须满足至少 2 GiB 的原有保留量，另留 128 MiB；显存不足会保留主机表。日志出现 `device BF16 embeddings` 表示设备放置成功，仅有 `gpu_emb=1` 也可能是主机映射。桌面占用和预算会变化。
+- 长提示占空比 `GlimmerLongPrefillDuty` 可选 `30 / 40 / 50 / 60 / 75 / 100`，默认 `30`。仅 `dot2-1536` 的未缓存文本超过 8192 token 时生效。单卡、无草稿、无 CPU FFN、非分页且当前分块超过 64 个 token 时，每两层暂停一次；其余情况在分块之间暂停。`30` 代表每计算 1 秒累计约暂停 2.33 秒，`100` 表示不暂停。该设置不读取温度，不改驱动、功率或频率设置，也不限制解码。长输入请先确认散热。本机在无间歇长预填充时曾观察到热点 110°C，早期按整块暂停的 40% 测试也触发过 99°C 中止保护。
+- 服务就绪后运行 `backend\runtime\python.exe tests\run_pelican.py --backend llama.cpp --output <新目录>`；原生引擎使用 `--backend strata-glimmer`。可用 `--fixture <本地请求.json>` 复用系统消息和工具定义。脚本检查四档模板和流式 SVG，保存计时和正文哈希。完整 SVG 会在追问前单独保存为 `pelican.svg.txt`。先检查内容，再用隔离的图片查看器核对画面。请勿提交含个人信息的请求文件。
+
+各组对照前重启服务，保持请求模板、采样和硬件设置一致。首个 token 可以是思考内容，`answer_s` 单列正文开始时间。流式解码速度按 `(completion_tokens - 1) / (total_s - first_s)` 计算，包括思考。可选参数：
+
+- `--fixed 384` 或 `--fixed 2048`：确认首轮缓存命中为零、出现 SVG 标签并达到指定上限。截断样本只用于计时。
+- `--follow-ups`：在完整或定长 SVG 后，复用系统和工具前缀做一句描述和六次算术追问，记录缓存命中并核对答案。没有提供 `--fixture` 时，可共享的前缀通常较短。
+- `--varied`：依次计时中文小说、Python 代码、方案分析和 JSON 排序求和。前三项仅检查长度和基本内容，最后一项核对完整答案。脚本不运行生成的代码。
+- `--long`：一次无缓存的近 128K 请求，核对资料开头的名字和颜色。中间为重复填充，仅检验单个检索样例。服务需要为回复留出可用上下文。长输入可能持续满载数分钟，脚本本身没有温控功能，请先确认散热和显卡热点温度，过热时立即停止测试。
+
+### RX 6800 实测与已知故障
+
+本轮采用 Muse-Glimmer 1.5 30B GSQ-RCO IQ3_XXS、131072 上下文、Q8 KV、单并发、无草稿、CPU 视觉投影，实际输入为文本。OpenCode 窗口最小化，两侧共用系统消息、11 个工具定义和用户提示。冷请求不包含模型加载；`low`、温度 0.25、top_k 20、top_p 0.95、seed 42。llama.cpp 使用 `384/128`、Flash Attention `on`、输入嵌入 `ROCm0`；原生使用 `dot2-1536`、`suffix auto`。两侧的文本权重均放入显存。定长 SVG 及其缓存请求后，按进程计的专用 / 共享显存分别为原生 12888 / 120 MiB、llama.cpp 13660 / 128 MiB。
+
+下表中的原生数据测自调整长提示暂停方式前的候选 R3。这些请求均未触发长提示暂停。附加包 R4 的量化、投影、混合图重放、注意力预填充与解码、嵌入共六组测试输出均与 R3 逐字节一致。原生 EXE 的 SHA256 为 `fae572f586973a42e52373b701d5c643184f9cfd1ac39821fb9daac803377165`。
+
+| 请求 | strata-glimmer | llama.cpp b13791 |
+| --- | ---: | ---: |
+| 鹈鹕骑自行车，固定 2048 输出：首个 token / 总时间 | 16.188 / 60.938 s | 19.625 / 83.250 s |
+| 同一请求：生成速度 | 45.74 tok/s | 32.17 tok/s |
+| 独立的完整 SVG：输入 / 输出 | 7284 / 2622 | 7335 / 2807 |
+| 完整 SVG：首个 token / 正文开始 / 总时间 | 16.156 / 17.578 / 73.672 s | 19.438 / 21.500 / 106.813 s |
+| 复用系统提示和工具后的首个 token | 0.344 s | 0.437 s |
+| 随后六次算术追问 | 6/6 正确，首个 token 中位数 0.328 s | 第一次追问卡住，停止测试 |
+| 中文小说 / Python / 方案分析，固定输出 | 39.51 / 41.31 / 39.62 tok/s | 32.22 / 32.24 / 32.32 tok/s |
+| JSON 排序与求和 | 正确 | 正确 |
+
+定长样本只用于比较速度。完整 SVG 均正常结束并通过 XML 解析，两边都超过提示中的 1500 token 目标。多任务单独启动服务，前三项分别在 1024、1024、768 个输出 token 截断，代码未执行；llama.cpp 数据来自同一二进制与同一组 HIP 选项的较早一轮。原生多任务的热点峰值为 98°C。窗口状态、桌面负载、散热和驱动都会影响结果。
+
+**接近 128K 的无缓存检索。** 资料开头指定鹈鹕叫星舟、车架为红色，填入 119,145 个重复文本 token 后提问。两个后端都回答“鹈鹕叫星舟，车架是红色。”这是单个定位样例，不能据此判断对不同长文的理解能力。
+
+| 测试条件 | 输入 / 输出 | 首个 token | 正文开始 | 总时间 |
+| --- | ---: | ---: | ---: | ---: |
+| 原生 R4，全显存，30% 占空比 | 126403 / 74 | 1157.797 s | 1159.531 s | 1159.860 s |
+| 早期 llama.cpp，主机映射输入嵌入 | 126454 / 73 | 459.437 s | 461.937 s | 462.453 s |
+
+R4 本轮启用每两层暂停，热点评估来自 1180 份 Afterburner 采样，峰值 93°C；设备放置后可用预算 2599 MiB。早期 llama.cpp 的三项 HIP 设置还未启用。两轮硬件相同，运行配置不同，时间只作参考。默认散热设置会显著增加长提示等待时间，不能由短提示的解码速度推断长输入性能。
+
+**连续请求仍可能卡住。** 上述 llama.cpp 的完整 SVG 和一句描述均完成。第三个请求卡住时，三项 HIP 环境设置均生效，日志最后记录了 7296 / 7300 个输入 token。显卡连续约 18 秒显示 99% 占用、接近最高核心频率，但功耗和显存频率很低。独立测试程序停止该进程后显卡自行恢复，HIP 写入和读回检查通过。末条日志不足以确定是哪一步发生故障。管理器不包含该测试程序的自动中止逻辑；遇到异常请停止推理并保留日志。
+
+### 为什么选择 llama.cpp 的 384 / 128
+
+早期在本机 131072 上下文、双 Q8、无草稿、默认主机映射输入嵌入的配置下，每组单独启动一次，输入 7335 token，输出上限 384。下列两项均为 llama.cpp 日志读数（tok/s），不与上表的流式计时混用。
+
+| batch | ubatch 96：预填充 / 解码 | ubatch 128：预填充 / 解码 |
+| ---: | ---: | ---: |
+| 256 | 329.24 / 31.33 | 373.31 / 31.73 |
+| 384 | 342.50 / 31.91 | 376.59 / 32.03 |
+| 512 | 334.51 / 32.01 | 376.82 / 31.32 |
+
+`384 / 128` 与 `512 / 128` 的预填充差异不到 0.1%，前者这次解码略快。每组只测一次，其他模型、驱动、设备和输入长度可能有不同结果。
+
+### 反馈与复测
+
+请注明显卡、驱动、HIP 版本、GGUF 量化、上下文、两种 KV、预填充档位、是否启用草稿，以及首次请求还是复用前缀后出现问题。原生引擎请附 `device BF16 embeddings` 或主机映射有关日志、`cpu_ffn`、剩余预算和 `Long prefill duty`；llama.cpp 请附实际卸载层数、各设备模型缓冲区与最后完成的请求。请先移除个人路径、提示词、私有工具参数及认证信息。若已出现显示异常或 HIP 超时，不要为了收集更多日志继续触发故障。
+
+## 预发布历史记录（以下为 preview.2 及更早版本）
 
 > **本次仅便携预发布**：已将下述原生两补丁候选纳入preview.2 ZIP，包含[独立研究报告](MUSE-GLIMMER-RESEARCH.md)，不制作安装包、不覆盖既有发布。其余发布时历史表保留并注明边界。llama.cpp原版插件保留，历史崩溃根因仍未定位。源码／最终打包套件104项Python及WPF检查通过；不是正式稳定版。
 
@@ -13,7 +90,7 @@
 | 后端选择 | 用途 | 模型与 API 名称 |
 |---|---|---|
 | `strata` | Kickskii QWEN4 RDNA2 路径，保留现有混合专家扩展 | 原有 Pack/Native/PLE/MTP；`qwen4-35b-a3b` |
-| `llama.cpp` | 通用 GGUF 稠密/MoE；实际架构、量化兼容性以所固定的 llama.cpp 为准 | 原始 GGUF 第一片；`strata-hybrid` |
+| `llama.cpp` | 通用 GGUF 稠密/MoE；实际架构、量化兼容性以所固定的 llama.cpp 为准 | 按 GGUF 架构使用 `muse-glimmer`、`Qwen4-35B-A3B`，其余回退到 `strata-hybrid` |
 | `strata-glimmer` | Niko1221/Strata 原生 Muse-Glimmer 稠密模型引擎，不是 llama.cpp 包装 | Muse-Glimmer GGUF；`muse-glimmer` |
 
 三个后端均以 Windows x64 / RDNA2 为本包目标。llama.cpp 的“通用”指模型路由，不代表本包包含 CUDA、Vulkan、其他显卡代码或任意模型都已验证。新增 Glimmer 从上游 `233fe3b3d56092434d36943ce7128b102cda3534`（engine 0.1.97）构建；llama.cpp 继续固定 b13791。
@@ -37,7 +114,7 @@
 - DFlash2 默认关闭，开启须提供 Glimmer 匹配的草稿 GGUF；`draft-k` 为 4/7/8/15。
 - 支持独立的 `suffix` lookahead、CPU 草稿选择器、CPU FFN 分组和会话缓存设置。
 - 视觉默认关闭；开启须选择匹配的 mmproj，可选择 `auto/cpu/gpu`。
-- RDNA2 dot2 attention 保留上游显式启用语义，默认 `0`，不是已证明更快的新默认值。
+- RX 6800 实测启用 RDNA2 dot2 attention 后出现乱码，管理器已停用该选项，启动器也会覆盖旧配置中的 `1`。该选项与预填充矩阵乘法补丁相互独立。
 - 用独立的 `backend/glimmer/terminal/` API 适配器，不替换既有 QWEN4 服务器。原生日志为 `Glimmer.log`，运行配置为 `run.glimmer.json`。
 
 ### 能否复用 Kickskii 优化

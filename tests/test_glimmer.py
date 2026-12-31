@@ -1,4 +1,6 @@
 import importlib.util
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,73 @@ from unittest.mock import patch
 PROJECT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PROJECT/'src'))
 import glimmer_support as glimmer
+
+spec = importlib.util.spec_from_file_location('run_pelican', PROJECT/'tests/run_pelican.py')
+pelican = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pelican)
+
+
+class PelicanTests(unittest.TestCase):
+    def test_stream_times_thinking_and_text_separately(self):
+        rows = [dict(choices=[dict(delta=dict(role='assistant'))]),
+                dict(choices=[dict(delta=dict(reasoning_content='reasoning'))]),
+                dict(choices=[dict(delta=dict(content='text'))]),
+                dict(choices=[dict(delta=None,finish_reason='stop')]),
+                dict(choices=[],usage=dict(prompt_tokens=8,completion_tokens=5))]
+        data = b''.join(b'data: '+json.dumps(row).encode()+b'\n\n' for row in rows) + b'data: [DONE]\n'
+        with patch.object(pelican.time,'perf_counter',side_effect=[10.,12.,12.5,14.]):
+            text, stats = pelican.stream(lambda *_:io.BytesIO(data), {})
+        self.assertEqual(text, 'text')
+        self.assertEqual([stats[k] for k in ('first_s','answer_s','total_s','decode_tokens_s')], [2.,2.5,4.,2.])
+
+    def test_stream_rejects_unexpected_tools_and_incomplete_results(self):
+        for event, error in [(dict(choices=[dict(delta=dict(tool_calls=[{}]))]), 'Unexpected tool'),
+                             (dict(choices=[dict(delta=dict(function_call=dict(name='test')))]), 'Unexpected tool'),
+                             (dict(error='test'), 'streaming error'),
+                             (dict(choices=[dict(delta=dict(content='sample'))]), 'Missing text')]:
+            with self.subTest(event=event), self.assertRaisesRegex(ValueError,error):
+                pelican.stream(lambda *_:io.BytesIO(b'data: '+json.dumps(event).encode()+b'\n'), {})
+
+    def test_arithmetic_and_json_require_complete_correct_answers(self):
+        check = pelican.check_short_task
+        ok = dict(finish='stop')
+        check('follow19',300,'23 米',ok)
+        check('checkjson',512,'{"sum":16,"ids":[7,1,9]}',ok)
+        for text in ('{"sum":15,"ids":[7,1,9]}','{"sum":16,"ids":[7,true,9]}','{"sum":16,"ids":[7,9,1]}'):
+            with self.assertRaises(ValueError):check('checkjson',512,text,ok)
+        for bad in ('19+4=23','-23','不是 23','23.7'):
+            with self.assertRaises(ValueError):check('follow19',300,bad,ok)
+        with self.assertRaises(ValueError):check('follow19',300,'23',dict(finish='length'))
+
+    def test_pelican_distinguishes_uncached_and_shared_prefix(self):
+        def usage(n):return dict(prompt_tokens=55, prompt_tokens_details=dict(cached_tokens=n))
+        for name in ('metrics','story'):
+            pelican.check_cache(name,usage(0))
+            for bad in (usage(1),usage(False),{}):
+                with self.assertRaises(ValueError):pelican.check_cache(name,bad)
+        pelican.check_cache('warm',usage(0))
+        pelican.check_cache('warm',usage(31),True)
+        for bad in (usage(0),usage(56),{}):
+            with self.assertRaises(ValueError):pelican.check_cache('follow19',bad,True)
+
+    def test_complete_svg_is_preserved_as_text_with_original_line_endings(self):
+        svg='<svg xmlns="http://www.w3.org/2000/svg">\n'+'<circle/>\n'*10+'</svg>'
+        with tempfile.TemporaryDirectory() as temp:
+            out=Path(temp)
+            for raw,reason in [(svg,'length'),(svg[:-6],'stop'),('<svg/>','stop')]:
+                with self.assertRaises(ValueError):pelican.save_svg(raw,dict(finish=reason),out)
+            self.assertFalse(list(out.iterdir()))
+            pelican.save_svg('```svg\n'+svg+'\n```',dict(finish='stop'),out)
+            self.assertEqual((out/'pelican.svg.txt').read_bytes(),svg.encode('utf8'))
+
+    def test_varied_only_checks_fixed_length_and_recognizable_text(self):
+        fixed = dict(finish='length',usage=dict(completion_tokens=1024))
+        check = pelican.check_short_task
+        check('story',1024,'中文样本'*32,fixed)
+        check('code',1024,'import csv\n'+'# example\n'*12,fixed)
+        with self.assertRaises(ValueError):check('plan',768,'中文样本'*32,fixed)
+        with self.assertRaises(ValueError):check('story',1024,'x'*1024,fixed)
+        with self.assertRaises(ValueError):check('code',1024,'x'*1024,fixed)
 
 
 def fixture(arch='muse-glimmer'):
@@ -57,7 +126,51 @@ class GlimmerTests(unittest.TestCase):
         cfg=glimmer.config(self.root,settings);args=cfg['args']
         self.assertEqual(args[args.index('--draft')+1],str(draft))
         self.assertEqual(args[args.index('--vision-mode')+1],'cpu')
-        self.assertEqual(cfg['env']['STRATA_GLIMMER_PA_RDNA2'],'1')
+        self.assertEqual(cfg['env']['STRATA_GLIMMER_PA_RDNA2'],'0')
+
+    def test_fp32_prefill_stays_separate_from_pa_and_within_tested_limits(self):
+        settings=dict(self.settings,GlimmerPrefill='fp32-512',GlimmerContext='131072',GlimmerKV='q8_0',GlimmerSwaKV='q8_0')
+        cfg=glimmer.config(self.root,settings)
+        self.assertEqual(cfg['args'][cfg['args'].index('--prefill-chunk')+1],'512')
+        self.assertEqual(cfg['env'],{
+            'STRATA_GLIMMER_PA_RDNA2':'0','GLIMMER_KV_FLASH_FP32':'1','GLIMMER_IQ_REPACK':'0'})
+        fast=glimmer.config(self.root,dict(settings,GlimmerPrefill='int8-512'))
+        self.assertEqual(fast['env'],dict(cfg['env'],GLIMMER_RDNA2_PREFILL='1'))
+        self.assertEqual(fast['args'],cfg['args'])
+        dot=dict(settings,GlimmerPrefill='dot2-1536')
+        opt=glimmer.config(self.root,dict(dot,GlimmerLongPrefillDuty='100'))
+        self.assertEqual(glimmer.config(self.root,dot)['env']['GLIMMER_LONG_PREFILL_DUTY'],'30')
+        self.assertEqual(opt['env'],dict(fast['env'],GLIMMER_PROMPT_DOT2='1'))
+        self.assertEqual(opt['args'][-2:],['--prefill-chunk','1536'])
+        for duty in ('75','60','50','40','30'):
+            paced=glimmer.config(self.root,dict(dot,GlimmerLongPrefillDuty=duty))
+            self.assertEqual(paced['env'],dict(opt['env'],GLIMMER_LONG_PREFILL_DUTY=duty))
+            self.assertEqual(paced['args'],opt['args'])
+        with self.assertRaises(ValueError):glimmer.config(self.root,dict(dot,GlimmerLongPrefillDuty='0'))
+        self.assertEqual(glimmer.config(self.root,dict(settings,GlimmerLongPrefillDuty='40'))['env'],cfg['env'])
+        self.assertEqual(glimmer.config(self.root,dict(dot,GlimmerCpuFfn='3'))['env'],fast['env'])
+        draft=self.root/'draft.gguf';draft.write_bytes(b'GGUF')
+        self.assertEqual(glimmer.config(self.root,dict(dot,GlimmerDrafting='dflash2',GlimmerDraftModel=str(draft)))['env'],fast['env'])
+        for other in (dict(GlimmerContext='262144'),dict(GlimmerKV='fp16'),dict(GlimmerSwaKV='auto'),dict(GlimmerPrefill='standard')):
+            for mode in ('fp32-512','int8-512','dot2-1536'):
+                profile=dict(settings,GlimmerPrefill=mode)
+                self.assertEqual(glimmer.config(self.root,dict(profile,**other))['env'],{'STRATA_GLIMMER_PA_RDNA2':'0'})
+
+    def test_actual_muse_levels(self):
+        for effort in ('none','low','medium','high','xhigh'):
+            cfg=glimmer.config(self.root,dict(self.settings,Effort=effort))
+            self.assertEqual(cfg['reasoning_effort'],'low' if effort=='none' else effort)
+            self.assertEqual(cfg['thinking'],'on')
+
+    def test_fallback_warnings_leave_json_output_clean(self):
+        settings=dict(self.settings,GlimmerPrefill='dot2-1536',GlimmerRdna2Attention='1',GlimmerCpuFfn='2')
+        with patch('sys.stdout',new_callable=io.StringIO) as out,patch('sys.stderr',new_callable=io.StringIO) as err:
+            cfg=glimmer.config(self.root,settings)
+        self.assertEqual(out.getvalue(),'')
+        self.assertIn('legacy RDNA2',err.getvalue())
+        self.assertIn('falling back',err.getvalue())
+        self.assertIn('using standard prefill',err.getvalue())
+        self.assertEqual(cfg['env'],{'STRATA_GLIMMER_PA_RDNA2':'0'})
 
     def test_enabled_sidecars_must_exist(self):
         for extra in [dict(GlimmerDrafting='dflash2'),dict(GlimmerVision='cpu')]:
@@ -75,6 +188,37 @@ class GlimmerTests(unittest.TestCase):
     def test_missing_runtime_does_not_fall_back(self):
         (self.root/'glimmer/amdhip64_7.dll').unlink()
         with self.assertRaises(FileNotFoundError):glimmer.config(self.root,self.settings)
+
+    def test_dot2_check_rejects_stale_or_incomplete_native_overlay(self):
+        script=PROJECT/'src/launch.py'
+        backend=self.root/'backend';native=backend/'glimmer';native.mkdir(parents=True)
+        for name in ('launch.py','glimmer_support.py','llama_support.py'):
+            (backend/name).write_bytes((script.parent/name).read_bytes())
+        (native/'terminal/serve').mkdir(parents=True)
+        for name in ('terminal/serve/server.py','amdhip64_7.dll'):(native/name).touch()
+        exe=native/'strata-glimmer.exe';exe.write_bytes(b'new engine')
+        name='0008-glimmer-rdna2-sampled-decode.patch'
+        patchfile=self.root/'engine-patches'/name;patchfile.parent.mkdir();patchfile.write_bytes(b'approved')
+        entry=dict(name=name,sha256=hashlib.sha256(patchfile.read_bytes()).hexdigest())
+        info=dict(files={exe.name:hashlib.sha256(exe.read_bytes()).hexdigest()},patches=[entry])
+        settings=dict(self.settings,BackendKind='strata-glimmer',GlimmerPrefill='dot2-1536',GlimmerKV='q8_0',GlimmerSwaKV='q8_0')
+        (backend/'manager.json').write_text(json.dumps(settings),'utf8')
+        def check(ok):
+            r=subprocess.run([sys.executable,'-I','-B','-X','utf8',backend/'launch.py','--check'],
+                             cwd=self.root,capture_output=True,timeout=20)
+            if ok:
+                self.assertEqual(r.returncode,0,r.stderr)
+                self.assertEqual(json.loads(r.stdout)['env']['GLIMMER_LONG_PREFILL_DUTY'],'30')
+            else:
+                self.assertNotEqual(r.returncode,0)
+                self.assertIn(b'dot2-1536',r.stderr)
+        manifest=native/'BUILD.json'
+        check(False)
+        for content in ('{',json.dumps(dict(info,patches=[])),json.dumps(dict(info,patches=[dict(entry,sha256='old')]))):
+            manifest.write_text(content,'utf8');check(False)
+        manifest.write_text(json.dumps(info),'utf8');check(True)
+        exe.write_bytes(b'old engine');check(False)
+        exe.write_bytes(b'new engine');patchfile.unlink();check(False)
 
     def test_bounded_gguf_metadata_reads(self):
         for data in (b'GGUF',b'GGUF'+struct.pack('<IQQ',3,0,2**63),fixture()[:-1]):
@@ -94,6 +238,7 @@ class GlimmerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'length'):glimmer.architecture(self.model)
 
     def test_matching_upstream_adapter_preserves_native_arguments(self):
+        if not (PROJECT/'backend/glimmer').exists():self.skipTest('Native add-on not installed')
         cfg=glimmer.config(self.root,self.settings)
         code="""
 import json,sys
@@ -146,4 +291,6 @@ print('Matched Glimmer API argument routing passed')
             self.assertFalse((self.root/'run.glimmer.json').exists())
 
     def test_deployed_launcher_matches_source(self):
+        if not (PROJECT/'backend/glimmer_support.py').exists() and not (PROJECT/'backend/glimmer').exists():
+            self.skipTest('Native add-on not installed')
         self.assertEqual((PROJECT/'src/glimmer_support.py').read_bytes(),(PROJECT/'backend/glimmer_support.py').read_bytes())

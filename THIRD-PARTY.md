@@ -1,6 +1,8 @@
 # 第三方组件
 
-## strata-glimmer / HIP 7.2 (1.6.0-preview.1)
+## strata-glimmer / HIP 7.2 (optional add-on, 1.6.0-preview.3)
+
+The native add-on uses patches 0002–0008. Patch 0005 incorporates `glimmer_rdna2_i8.cuh` from [Niko1221/Strata at 03bfd7f](https://github.com/Niko1221/Strata/blob/03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh), MIT, copyright (c) 2026 Niko1221 and the Strata contributors. The license is included in the patch and in `backend/glimmer/LICENSE`. Patch 0006 extends that kernel and modifies the pinned Strata RDNA2 attention and dispatch code under the same license. Patch 0007 adds a Wave32 FP32 decode path and adjusts kernel selection. Patch 0008 extends the decode kernels, changes narrow Q4_K prompt projections, modifies Strata's sampling and suffix verification, and adds lossless device packing for BF16 embeddings and optional long-prompt pacing. See the [build and diagnostic instructions](engine-patches/README.md).
 
 `backend/glimmer/strata-glimmer.exe` 及独立 `terminal/` 来自 [Niko1221/Strata](https://github.com/Niko1221/Strata/tree/233fe3b3d56092434d36943ce7128b102cda3534)，固定提交 `233fe3b3d56092434d36943ce7128b102cda3534`，使用 HIP SDK 7.2 编译 `gfx1030/1031/1032`，未应用 QWEN4 混合专家补丁。上游 MIT 许可、组件 notices（包括 Glimmer HIP 内核归属）和 HIP/COMGR 许可保存在该目录。精确来源、目标架构和逐文件哈希见 `backend/glimmer/BUILD.json`。不使用 Kickskii rocBLAS 标定表，不包含模型权重。
 

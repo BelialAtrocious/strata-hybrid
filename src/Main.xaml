@@ -87,13 +87,21 @@
     <StackPanel Name="Locked">
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">模型与资源</TextBlock>
        <DockPanel Margin="0,0,0,10"><TextBlock Width="112" VerticalAlignment="Center">后端目录</TextBlock><Button Name="BackendPick" DockPanel.Dock="Right">浏览…</Button><TextBox Name="Backend" IsReadOnly="True"/></DockPanel>
-       <DockPanel><TextBlock Width="112" VerticalAlignment="Center">模型目录</TextBlock><Button Name="ModelPick" DockPanel.Dock="Right">浏览…</Button><TextBox Name="Model"/></DockPanel>
+       <DockPanel Name="ModelFolder"><TextBlock Width="112" VerticalAlignment="Center">模型目录</TextBlock><Button Name="ModelPick" DockPanel.Dock="Right">浏览…</Button><TextBox Name="Model"/></DockPanel>
       <TextBlock Name="ModelFile" Style="{StaticResource hint}" Margin="0,12,0,0"/>
-       <TextBlock Style="{StaticResource hint}" Margin="0,10,0,0">使用顺序：① 选择模型目录　② 在「工具」页点击「一键配置」　③ 回到本页点击「启动服务」。首次配置会自动标定显卡并准备模型，约需几分钟。</TextBlock>
+       <TextBlock Name="QwenSetupHint" Style="{StaticResource hint}" Margin="0,10,0,0">使用顺序：① 选择模型目录　② 在「工具」页点击「一键配置」　③ 回到本页点击「启动服务」。首次配置会自动标定显卡并准备模型，约需几分钟。</TextBlock>
      </StackPanel></Border>
        <Border Style="{StaticResource card}"><StackPanel><UniformGrid Name="EngineOptions" Columns="2"/><TextBlock Name="BackendHint" Style="{StaticResource hint}"/></StackPanel></Border>
-        <Border Name="LlamaCard" Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">llama.cpp · 通用 GGUF</TextBlock><StackPanel Name="LlamaPaths"/><UniformGrid Name="LlamaOptions" Columns="3"/><TextBlock Style="{StaticResource heading}">投机解码</TextBlock><StackPanel Name="LlamaSpecPaths"/><UniformGrid Name="LlamaSpecOptions" Columns="3"/><TextBlock Style="{StaticResource hint}">MTP 需要兼容的预测头；DFlash/EAGLE 需要匹配的草稿模型。设置可用不代表每个模型都兼容或更快。上下文为所有并发槽位的总预算。</TextBlock></StackPanel></Border>
-        <Border Name="GlimmerCard" Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">strata-glimmer · Muse-Glimmer</TextBlock><StackPanel Name="GlimmerPaths"/><UniformGrid Name="GlimmerOptions" Columns="3"/><TextBlock Style="{StaticResource hint}">独立 HIP 7.2 引擎。草稿和视觉默认关闭，开启时需指定匹配的文件。dot2 attention 为上游实验选项，不套用 Kickskii Fast/Strict 预设。</TextBlock></StackPanel></Border>
+        <Border Name="LlamaCard" Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">llama.cpp · 通用 GGUF</TextBlock><StackPanel Name="LlamaPaths"/><UniformGrid Name="LlamaOptions" Columns="3"/>
+          <TextBlock Style="{StaticResource hint}">Glimmer 输入嵌入选 ROCm0 时，IQ3_XXS 版本额外占用约 2.5 GiB 显存，可能影响自动分层。显存不足时选 auto。</TextBlock>
+          <TextBlock Style="{StaticResource hint}">RX 6800 上，Muse-Glimmer 使用 q8_0 KV 时，即使关闭草稿，连续请求仍可能卡住。出现 HIP 错误时请停止服务并保留日志。</TextBlock>
+         <TextBlock Style="{StaticResource heading}">投机解码</TextBlock><StackPanel Name="LlamaSpecPaths"/><UniformGrid Name="LlamaSpecOptions" Columns="3"/><TextBlock Style="{StaticResource hint}">MTP 需要兼容的预测头；DFlash/EAGLE 需要匹配的草稿模型。Muse-Glimmer 使用 GPU 和 q8_0 KV 时请选择 none，已禁用 DFlash2。上下文为所有并发槽位的总预算。</TextBlock></StackPanel></Border>
+        <Border Name="GlimmerCard" Style="{StaticResource card}"><StackPanel>
+         <TextBlock Style="{StaticResource heading}">strata-glimmer · Muse-Glimmer</TextBlock>
+         <StackPanel Name="GlimmerPaths"/><UniformGrid Name="GlimmerOptions" Columns="3"/>
+         <TextBlock Style="{StaticResource hint}">草稿和视觉默认关闭，开启时需指定匹配的文件。测试 dot2-1536 时，请将两项 KV 设为 q8_0，上下文设为 131072 或更小，关闭草稿，CPU FFN 设为 auto 或 0。</TextBlock>
+         <TextBlock Style="{StaticResource hint}">dot2 处理超过 8192 个未缓存文本 token 时，默认以 30% 占空比分段暂停，首个 token 需要更长时间。100 表示不暂停。此选项不监测温度，请留意显卡热点，过热时停止服务。</TextBlock>
+        </StackPanel></Border>
        <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
        <Border Name="LoraCard" Style="{StaticResource card}"><StackPanel>
        <TextBlock Style="{StaticResource heading}">LoRA 适配器 · 本地实验功能</TextBlock>
@@ -132,7 +140,7 @@
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">模型与环境</TextBlock><WrapPanel><Button Name="Prepare">准备 GGUF…</Button><Button Name="Venv">创建 .venv</Button><Button Name="Unpack">解包运行库</Button><Button Name="Large">启用大页（管理员）</Button></WrapPanel><TextBlock Name="LargeState" Style="{StaticResource hint}" Margin="0,12,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">设备与性能</TextBlock><WrapPanel><Button Name="Device">检测设备</Button><Button Name="Parity">一致性测试</Button><Button Name="Bench">运行基准测试</Button></WrapPanel><TextBlock Style="{StaticResource hint}" Margin="0,12,0,0">基准测试需要已就绪的服务。测试报告保存在 backend\bin\logs。</TextBlock></StackPanel></Border>
     </StackPanel></ScrollViewer>
-        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.2 · Three Engines</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: strata-hybrid&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
+        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.3</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2 · Add-on&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: /v1/models&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
   </Grid>
  </DockPanel>
 </Window>

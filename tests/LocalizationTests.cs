@@ -22,7 +22,7 @@ class LocalizationTests {
 partial class Manager {
     internal static void TestBackendProcess(string backend,string config){
         var savedLocation=File.Exists(location)?File.ReadAllBytes(location):null;
-        var app=new Application();var m=new Manager();
+        var app=new Application();var m=new Manager(false);
         System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(m.w.Dispatcher));
         var savedFiles=new System.Collections.Generic.Dictionary<string,byte[]>();
         foreach(var file in new[]{"manager.json","run.json","run.shared-settings.json","run.glimmer.json","run.glimmer.shared-settings.json"}){
@@ -62,6 +62,16 @@ partial class Manager {
     }
     static void Assert(bool condition,string message){if(!condition)throw new Exception(message);}
     internal static void TestLocalization(string screenshot,string snapshot,string defaultSettings){
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        Assert(ApiModelName(json.Deserialize<Obj>("{\"data\":[{\"id\":\"muse-glimmer\"}]}"))=="muse-glimmer","API alias from /v1/models");
+        Assert(ApiModelName(json.Deserialize<Obj>("{\"data\":[]}"))=="—","Empty API index");
+        var fast=ReadRun(new Obj{{"arch","muse-glimmer"},{"args",new object[]{"--prefill-chunk","512"}},
+            {"env",new Obj{{"GLIMMER_KV_FLASH_FP32","1"},{"GLIMMER_IQ_REPACK","0"},{"GLIMMER_RDNA2_PREFILL","1"}}}});
+        Assert(fast["GlimmerPrefill"]=="int8-512","Glimmer INT8 prefill import");
+        var dot=ReadRun(new Obj{{"arch","muse-glimmer"},{"args",new object[]{"--prefill-chunk","1536"}},
+            {"env",new Obj{{"GLIMMER_KV_FLASH_FP32","1"},{"GLIMMER_IQ_REPACK","0"},{"GLIMMER_RDNA2_PREFILL","1"},{"GLIMMER_PROMPT_DOT2","1"},{"GLIMMER_LONG_PREFILL_DUTY","40"}}}});
+        Assert(dot["GlimmerPrefill"]=="dot2-1536","Glimmer dot2 prefill import");
+        Assert(dot["GlimmerLongPrefillDuty"]=="40","Glimmer long prefill duty import");
         var prom=ParsePrometheus("# comment\nllamacpp:tokens_predicted_total 42\nllamacpp:predicted_tokens_seconds 2.5e1\nllamacpp:prompt_tokens_seconds NaN\n");
         Assert(D(prom,"tokens_predicted_total")==42 && D(prom,"predicted_tokens_seconds")==25 && !prom.ContainsKey("prompt_tokens_seconds"),"llama.cpp metrics parsing");
         var rdna=ReadRun(new Obj{{"args",new object[]{"--kv","nvfp4"}},{"qwen4_mtp","draft"},{"qwen4_mtp_mode","on"},
@@ -71,12 +81,15 @@ partial class Manager {
             {"sampling",new Obj{{"temperature",0.5},{"seed",42}}},{"env",new Obj{{"STRATA_GLIMMER_PA_RDNA2","1"}}},{"effort","off"},{"port",9123}});
         Assert(glimmerRun["BackendKind"]=="strata-glimmer"&&glimmerRun["GlimmerDrafting"]=="dflash2"&&glimmerRun["GlimmerVision"]=="cpu"&&glimmerRun["GlimmerContext"]=="32768","Native Glimmer config import");
         Assert(glimmerRun["temperature"]=="0.5"&&glimmerRun["seed"]=="42"&&glimmerRun["Effort"]=="none"&&glimmerRun["Port"]=="9123"&&glimmerRun["GlimmerRdna2Attention"]=="1","Glimmer sampling/environment import");
+        var llamaMuse=ReadRun(new Obj{{"backend_kind","llama.cpp"},{"arch","muse-glimmer"},{"model","Muse.gguf"},{"context",131072}});
+        Assert(llamaMuse["BackendKind"]=="llama.cpp"&&llamaMuse["LlamaModel"]=="Muse.gguf"&&llamaMuse["LlamaContext"]=="131072","Explicit llama.cpp routing takes precedence over GGUF architecture");
         foreach(string culture in new[]{"zh-CN","zh-TW","zh-HK","zh-SG","zh"})Assert(I18n.Resolve("system",culture)=="zh-CN","Chinese detection: "+culture);
         foreach(string culture in new[]{"en-US","de-DE","ja-JP","fr-FR",""})Assert(I18n.Resolve("system",culture)=="en","English fallback: "+culture);
         Assert(I18n.Resolve("en","zh-CN")=="en","Manual English");
         Assert(I18n.Resolve("zh-CN","en-US")=="zh-CN","Manual Chinese");
-        var app=new Application();var m=new Manager();
+        var app=new Application();var m=new Manager(false);
         try{
+            Assert(m.root==""&&!((ComboBox)m.inputs["BackendKind"]).Items.Contains("strata-glimmer"),"No backend or add-on discovered during isolated UI tests");
             if(!string.IsNullOrEmpty(defaultSettings)){
                 var packaged=Read<System.Collections.Generic.Dictionary<string,string>>(defaultSettings);
                 Assert(packaged.Count==m.defaults.Count,"Packaged/UI settings count differs");
@@ -110,21 +123,41 @@ partial class Manager {
             foreach(var p in values)Assert(m.Value(p.Key)==p.Value,"Unsaved setting changed: "+p.Key);
             m.SetValue("BackendKind","llama.cpp");m.UpdateBackendUi();
             Assert(m.Get<Border>("LlamaCard").Visibility==Visibility.Visible&&m.Get<Border>("LoraCard").Visibility==Visibility.Collapsed,"llama.cpp backend cards");
+            Assert(m.Text("QwenSetupHint").Visibility==Visibility.Collapsed&&m.Get<DockPanel>("ModelFolder").Visibility==Visibility.Visible,"llama.cpp folder fallback without Qwen preparation");
             Assert(!((FrameworkElement)m.inputs["KV"].Parent).IsEnabled&&!m.Btn("Fast").IsEnabled,"Strata-only controls must be disabled for llama.cpp");
             Assert(m.Value("KV")==values["KV"]&&m.Value("Context")==values["Context"],"Switching backends changed Strata settings");
+            Assert(m.Value("LlamaGlimmerEmbedding")=="auto","Embedding placement must be opt-in");
+            m.SetValue("LlamaGlimmerEmbedding","ROCm0");
             m.SetValue("LlamaSpecType","draft-dflash2");m.SetValue("LlamaVision","cpu");
             m.SetValue("LlamaDraftModel",@"C:\中文模型\draft.gguf");
+            m.SetBackendChoices(false);
+            Assert(!((ComboBox)m.inputs["BackendKind"]).Items.Contains("strata-glimmer"),"Base package hides missing add-on");
+            m.SetValue("BackendKind","llama.cpp");
+            bool rejected=false;
+            try{m.ApplyImported(glimmerRun);}catch(Exception e){rejected=e.Message==MissingGlimmer;}
+            Assert(rejected&&m.Value("BackendKind")=="llama.cpp","Missing add-on must not silently import as Qwen");
+            m.SetBackendChoices(true);
             m.SetValue("BackendKind","strata-glimmer");m.UpdateBackendUi();
+            m.SetValue("GlimmerModel",@"C:\中文模型\Muse-Glimmer.gguf");m.UpdateModel();
+            Assert((string)m.Text("ModelTitle").ToolTip==m.Value("GlimmerModel")&&m.Text("Summary").Text.Contains("Muse-Glimmer"),"Glimmer tooltip and summary must match selected GGUF");
             Assert(m.Get<Border>("GlimmerCard").Visibility==Visibility.Visible&&m.Get<Border>("LlamaCard").Visibility==Visibility.Collapsed&&m.Get<Border>("LoraCard").Visibility==Visibility.Collapsed,"Independent Glimmer card");
+            Assert(m.Text("QwenSetupHint").Visibility==Visibility.Collapsed&&m.Get<DockPanel>("ModelFolder").Visibility==Visibility.Collapsed,"Native Glimmer accepts a GGUF file directly");
             Assert(!((FrameworkElement)m.inputs["RdnaPreset"].Parent).IsEnabled&&!m.Btn("Fast").IsEnabled,"Glimmer must not apply Qwen presets");
             Assert(m.Value("GlimmerDrafting")=="off"&&m.Value("GlimmerVision")=="off","Glimmer sidecars opt in");
+            Assert(!m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&m.Value("GlimmerLongPrefillDuty")=="30","Only dot2 uses the long prompt duty cycle");
+            m.SetValue("GlimmerPrefill","dot2-1536");
+            Assert(m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&!m.inputs["GlimmerRdna2Attention"].IsEnabled,"Independent legacy and dot2 options");
+            m.SetValue("GlimmerLongPrefillDuty","50");m.SetValue("GlimmerPrefill","int8-512");
+            Assert(!m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&m.Value("GlimmerLongPrefillDuty")=="50","Keep inactive duty choice");
             m.SetValue("GlimmerVision","cpu");m.SetValue("GlimmerDrafting","dflash2");
             m.SetValue("BackendKind","llama.cpp");m.UpdateBackendUi();
             Assert(m.Value("LlamaSpecType")=="draft-dflash2"&&m.Value("LlamaVision")=="cpu"&&m.Value("LlamaDraftModel")==@"C:\中文模型\draft.gguf","Backend switches preserve independent settings");
+            Assert(m.Value("LlamaGlimmerEmbedding")=="ROCm0","Preserve the llama.cpp embedding choice");
             m.RenderLlama(new Obj{{"tokens_predicted_total",42},{"prompt_tokens_total",100},{"predicted_tokens_seconds",25},{"requests_processing",0}});
             Assert(m.Text("TotalStats").Text.Contains("42")&&m.metrics["ttft"].Value.Text=="—","llama.cpp monitor must not fabricate Strata metrics");
             m.SetValue("BackendKind","strata");m.UpdateBackendUi();
             Assert(m.Get<Border>("LlamaCard").Visibility==Visibility.Collapsed&&m.Get<Border>("LoraCard").Visibility==Visibility.Visible,"Strata backend cards restored");
+            Assert(m.Text("QwenSetupHint").Visibility==Visibility.Visible&&m.Get<DockPanel>("ModelFolder").Visibility==Visibility.Visible,"Restore Qwen model setup");
             m.Apply(values);
             m.TestMonitor();
             m.SelectPage(1);

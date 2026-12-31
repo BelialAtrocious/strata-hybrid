@@ -22,7 +22,7 @@ $language=Join-Path (Split-Path $stage) 'ChineseSimplified.isl'
 if([IO.Path]::GetFullPath($Chinese) -ne [IO.Path]::GetFullPath($language)){Copy-Item $Chinese $language -Force}
 & $ISCC '/Qp' "/O$dist" (Join-Path $stage 'src\installer.iss')
 if($LASTEXITCODE){throw 'Installer build failed'}
-$lines=foreach($name in @("strata-hybrid-$version.zip","strata-hybrid-$version-Setup-x64.exe")){
+$lines=foreach($name in @("strata-hybrid-$version.zip","strata-hybrid-$version-Setup-x64.exe","strata-glimmer-$version.zip")){
     (Get-FileHash (Join-Path $dist $name)).Hash.ToLowerInvariant()+'  '+$name
 }
 [IO.File]::WriteAllText((Join-Path $dist "SHA256SUMS-$version.txt"),($lines -join "`n")+"`n",(New-Object Text.UTF8Encoding($false)))

@@ -1,0 +1,199 @@
+RDNA2 Q8 prompt-only dot2 with HIP Wave32 shuffles and broader INT8 projections.
+Apply after 0002-0005. GLIMMER_PROMPT_DOT2=1 enables this prompt path; the old
+combined attention flag no longer selects a split decode kernel. Decode retains
+the existing FP32 path. New grid formats use the same conventions as the pinned
+MIT-licensed glimmer_hip_wmma.cuh and glimmer_host_dequant.hpp.
+
+diff --git a/engine/src/glimmer/hip/glimmer_hip_engine.cu b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+--- a/engine/src/glimmer/hip/glimmer_hip_engine.cu
++++ b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+@@ -696,6 +696,7 @@
+     bool disable_tc16 = false;
+     bool use_fp8_prefill = false;
+     const bool use_prompt_i8 = std::getenv("GLIMMER_RDNA2_PREFILL") && std::strcmp(std::getenv("GLIMMER_RDNA2_PREFILL"), "1") == 0;
++    const bool use_prompt_dot2 = std::getenv("GLIMMER_PROMPT_DOT2") && std::strcmp(std::getenv("GLIMMER_PROMPT_DOT2"), "1") == 0;
+     bool use_nvfp4_prefill = true;
+     bool use_suffix = true;
+     bool use_ze_spec = false;
+@@ -1661,10 +1662,10 @@
+                 w.kv_part_o = w.alloc<float>(w.kv_part_o_floats);
+                 w.kv_part_m = w.alloc<float>(n_ml);
+                 w.kv_part_l = w.alloc<float>(n_ml);
+-                // STRATA_GLIMMER_PA_RDNA2=1 (opt-in, gfx103x, FP16 or q8_0 K/V): the one-wave dot2 attention, for prompt chunks and for decode steps
+-                if (const char* e = std::getenv("STRATA_GLIMMER_PA_RDNA2"); e && std::atoi(e) != 0 && hip_pa::device_ok()) {
++                // Keep dot2 separate from the old split-decode path. Only Q8 prompts use it.
++                if (use_prompt_dot2 && hip_pa::device_ok()) {
+                     w.pa_scratch = w.alloc<char>(hip_pa::scratch_bytes(std::max(kMaxChunk, kMaxDraft), cfg.n_kv));
+-                    std::fprintf(stderr, "[glimmer] STRATA_GLIMMER_PA_RDNA2: device %d uses the RDNA2 dot2 attention (global K/V %s, window K/V %s)\n",
++                    std::fprintf(stderr, "[glimmer] GLIMMER_PROMPT_DOT2: device %d uses Q8 prompt-only attention (global K/V %s, window K/V %s)\n",
+                                  d, kv_mode_name(global_kv_mode), kv_mode_name(swa_kv_mode));
+                 }
+             }
+@@ -2374,7 +2375,8 @@
+             return;
+         }
+ 
+-        if (use_prompt_i8 && !w.has_wmma && !is_batched_decode && T > 64 &&
++        const bool extended_type = qt == 8 || qt == 10 || qt == 12 || qt == 19 || qt == 29 || qt == 42;
++        if (use_prompt_i8 && (!extended_type || use_prompt_dot2) && !w.has_wmma && !is_batched_decode && T > 64 &&
+             rdna2::prompt::supported(qt, K, N)) {
+             if (!w.q8_1_valid) {
+                 glimmer_quantize_q8_1(x_f32, w.q8_1, K, T, w.stream);
+@@ -2810,14 +2812,11 @@
+             return;
+         }
+ 
+-        if (w.pa_scratch != nullptr && gqa16_std && (lkv == KvMode::Fp16 || lkv == KvMode::Q8_0)) {
+-            const int fmt = static_cast<int>(lfmt);
+-            if (do_split ? hip_pa::launch_split(fmt, w.q, ck_ptr, cv_ptr, w.attn_out, w.d_pos, T, cfg.n_kv, sw_win, kv_cap, attn_scale, w.pa_scratch,
+-                                                w.kv_part_o, w.kv_part_m, w.kv_part_l, hip_pa::splits(T, sw_win), 0, cfg.n_kv, w.stream)
+-                         : (T > 16 && T <= kMaxChunk &&
+-                            hip_pa::launch(fmt, w.q, ck_ptr, cv_ptr, w.attn_out, w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap,
+-                                           attn_scale, w.pa_scratch, w.stream)))
+-                return;
++        if (w.pa_scratch != nullptr && gqa16_std && lkv == KvMode::Q8_0 && T > 16 && T <= kMaxChunk) {
++            if (!hip_pa::launch(static_cast<int>(lfmt), w.q, ck_ptr, cv_ptr, w.attn_out, w.d_pos, T,
++                                cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap, attn_scale, w.pa_scratch, w.stream))
++                throw CudaError("RDNA2 prompt attention failed");
++            return;
+         }
+ 
+         switch (lkv) {
+diff --git a/engine/src/glimmer/hip/glimmer_hip_prompt_attn_rdna2.cuh b/engine/src/glimmer/hip/glimmer_hip_prompt_attn_rdna2.cuh
+--- a/engine/src/glimmer/hip/glimmer_hip_prompt_attn_rdna2.cuh
++++ b/engine/src/glimmer/hip/glimmer_hip_prompt_attn_rdna2.cuh
+@@ -49,15 +49,9 @@
+     __builtin_amdgcn_wave_barrier();
+     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+ }
+-// lane ^ M in registers: DPP row_xmask inside 16 lanes, permlanex16 across (a shuffle would go through the LDS crossbar)
++// Use a convergent shuffle: HIP 7.2 may drop lanes in a raw DPP reduction consumed by lane 0.
+ template <int M> __device__ __forceinline__ float lane_x(float v) {
+-#if GLIMMER_PA_RDNA2
+-    const int i = __builtin_bit_cast(int, v);
+-    if constexpr (M == 16) return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(i, i, 0x76543210, 0xfedcba98, false, false));
+-    else return __builtin_bit_cast(float, __builtin_amdgcn_update_dpp(i, i, 0x160 | M, 0xF, 0xF, false));
+-#else
+-    return __shfl_xor_sync(0xffffffffu, v, M);
+-#endif
++    return __shfl_xor(v, M, 32);
+ }
+ __device__ __forceinline__ float wmax(float v) {
+     v = fmaxf(v, lane_x<1>(v)); v = fmaxf(v, lane_x<2>(v)); v = fmaxf(v, lane_x<4>(v)); v = fmaxf(v, lane_x<8>(v));
+diff --git a/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh b/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh
+--- a/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh
++++ b/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh
+@@ -10,7 +10,49 @@
+ template <int Q> __device__ __forceinline__ void expand(const uint8_t* b, int i, int (&v)[8], float& d0, float& d1) {
+     using namespace hip_wmma::detail;
+     const float d = lds_f16(b);
+-    if constexpr (Q == 12) { // Q4_K: two adjacent groups share each packed byte.
++    if constexpr (Q == 10) {
++        const float scale = lds_f16(b + 80);
++        d0 = scale * (b[2*i] & 15);
++        d1 = scale * (b[2*i+1] & 15);
++#pragma unroll
++        for(int j=0;j<8;++j)
++            v[j] = (lds_u32_a4(b+16+32*(i/4)+4*j) >> (2*(i%4))) & 0x03030303u;
++    } else if constexpr (Q == 8) {
++        const uint8_t* q = b+34*i;
++        d0=d1=lds_f16(q);
++#pragma unroll
++        for(int j=0;j<8;++j) v[j]=lds_u32_a2(q+2+4*j);
++    } else if constexpr (Q == 42) {
++        const uint8_t* q = b + (i/2)*18;
++        d0=d1=lds_f16(q);
++#pragma unroll
++        for(int j=0;j<8;++j){
++            const unsigned a=q[2+8*(i%2)+j];
++            const unsigned packed=(a&3u)|((a&12u)<<6)|((a&48u)<<12)|((a&192u)<<18);
++            v[j]=hip_dev::vsub4(packed,0x01010101);
++        }
++    } else if constexpr (Q == 19 || Q == 29) {
++        unsigned h;
++        if constexpr (Q == 19) {
++            h=lds_u16(b+34+2*i);
++            d0=d1=d*0.125f*(1+2*((h>>12)&7));
++        } else {
++            const uint16_t bits=(b[49]>>4)|(b[51]&240)|((b[53]&240)<<4)|((b[55]&240)<<8);
++            const float scale=__half2float(__ushort_as_half(bits))*0.125f;
++            const unsigned sc=lds_u16(b+48+2*(i/2))>>(6*(i%2));
++            d0=scale*(1+2*(sc&7));d1=scale*(1+2*((sc>>3)&7));
++            h=lds_u16(b+32+2*i);
++        }
++#pragma unroll
++        for(int j=0;j<4;++j){
++            const unsigned ix=b[(Q==19?2:0)+4*i+j]+(((h>>((Q==19?3:4)*j))&7)<<8);
++            const bool neg=(h>>(Q==19?15:4*j+3))&1;
++            const uint2 g=hip_iq1s_u2(ix);
++            const int a=(g.x<<3)&0xf8f8f8f8u, z=(g.y<<3)&0xf8f8f8f8u;
++            v[2*j]=neg?hip_dev::vsub4(a,0x01010101):a|0x01010101;
++            v[2*j+1]=neg?hip_dev::vsub4(z,0x01010101):z|0x01010101;
++        }
++    } else if constexpr (Q == 12) { // Q4_K: two adjacent groups share each packed byte.
+         const auto* scales = b + 4;
+         const int sc = i < 4 ? scales[i] & 63 : (scales[i + 4] & 15) | ((scales[i - 4] >> 6) << 4);
+         const int mn = i < 4 ? scales[i + 4] & 63 : (scales[i + 4] >> 4) | ((scales[i] >> 6) << 4);
+@@ -120,12 +162,13 @@
+ template <int Q>
+ __global__ void __launch_bounds__(128) project_i8(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                                   float* __restrict__ y, int K, int N, int T) {
+-    constexpr int BS = hip_wmma::detail::Quant256Traits<Q>::kBlockBytes;
+-    constexpr int L = (Q == 11 || Q == 17 || Q == 22 || Q == 51) ? 2 : 1;
++    constexpr int BS = [](){if constexpr(Q==8)return 272;else if constexpr(Q==42)return 72;else return hip_wmma::detail::Quant256Traits<Q>::kBlockBytes;}();
++    constexpr int L = (Q == 10 || Q == 29 || Q == 11 || Q == 17 || Q == 22 || Q == 51) ? 2 : 1;
+     constexpr int D = 8 / L;
+     __shared__ int sw[2][8][64], sx[2][8][64];
+     __shared__ float dw[2][Q == 12 ? 2 : L][64], dx[2][64];
+     __shared__ float sums[2][Q == 12 ? 64 : 1];
++    __shared__ float offsets[2][2][Q == 10 ? 64 : 1], sub_sums[2][2][Q == 10 ? 64 : 1];
+     const int tid = threadIdx.x, n = tid % 16, t = tid / 16;
+     const int n0 = 64 * blockIdx.x, t0 = 64 * blockIdx.y;
+     const int row = tid / 2, halfk = tid % 2;
+@@ -148,6 +191,16 @@
+         for (int i = 0; i < 8; ++i)
+             sx[halfk][i][row] = reinterpret_cast<const int*>(a.qs)[i];
+         dx[halfk][row] = __half2float(__low2half(a.ds));
++        if constexpr (Q==10) {
++#pragma unroll
++            for(int l=0;l<2;++l){
++                int sum=0;
++#pragma unroll
++                for(int j=0;j<4;++j) sum=hip_dev::dp4a(0x01010101,reinterpret_cast<const int*>(a.qs)[4*l+j],sum);
++                sub_sums[halfk][l][row]=__half2float(__low2half(a.ds))*float(sum);
++                offsets[halfk][l][row]=-hip_wmma::detail::lds_f16(b+82)*(b[2*((k/32)%8+halfk)+l]>>4);
++            }
++        }
+         if constexpr (Q == 12)
+             sums[halfk][row] = __half2float(__high2half(a.ds));
+         __syncthreads();
+@@ -171,6 +224,8 @@
+                         for (int i = 0; i < D; ++i)
+                             dot = hip_dev::dp4a(wreg[j][i], sx[h][l * D + i][u], dot);
+                         acc[m][j] = fmaf(static_cast<float>(dot), dx[h][u] * dw[h][l][n + 16 * j], acc[m][j]);
++                        if constexpr (Q==10)
++                            acc[m][j]=fmaf(sub_sums[h][l][u],offsets[h][l][n+16*j],acc[m][j]);
+                         if constexpr (Q == 12)
+                             acc[m][j] = fmaf(sums[h][u], dw[h][1][n + 16 * j], acc[m][j]);
+                     }
+@@ -191,7 +246,7 @@
+ 
+ inline bool supported(int q, int K, int N) {
+     return K > 0 && N > 0 &&
+-           (q == 11 || q == 16 || q == 17 || q == 18 || q == 21 || q == 22 || q == 23 || q == 51 || q == 52 ||
++           (q == 10 || q == 8 || q == 19 || q == 29 || q == 42 || q == 12 || q == 11 || q == 16 || q == 17 || q == 18 || q == 21 || q == 22 || q == 23 || q == 51 || q == 52 ||
+             q == 53) &&
+            K % 256 == 0 && N % 64 == 0;
+ }
+@@ -203,6 +258,11 @@
+             <<<grid, 128, 0, stream>>>(static_cast<const uint8_t*>(w), static_cast<const Q81Block*>(x), y, K, N, T);   \
+         break
+     switch (q) {
++        DISPATCH_IQ(8);
++        DISPATCH_IQ(10);
++        DISPATCH_IQ(19);
++        DISPATCH_IQ(29);
++        DISPATCH_IQ(42);
+         DISPATCH_IQ(12);
+         DISPATCH_IQ(11);
+         DISPATCH_IQ(23);

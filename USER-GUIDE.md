@@ -1,4 +1,4 @@
-# strata-hybrid 1.4.1
+# strata-hybrid 1.6.0-preview.3
 
 ## Mixed expert quantization
 
@@ -6,7 +6,7 @@ The existing RDNA2 engine now accepts independent gate/up IQ/K quantization type
 
 ## Experimental LoRA support
 
-The Launch page has a **LoRA adapter** card: choose a PEFT folder, `adapter_model.safetensors` or a LoRA GGUF; inspect it, enable it and start the service. Scale 1 uses the training scale; scale 0 uses the untouched base. Stop/restart when changing it. Off by default and still experimental in this stable release. This is an approximate load-time merge onto the quantized base, with Q8_0 re-quantization, extra VRAM and disk use; it is not runtime hot-swapping. See [LORA.md](./LORA.md) for supported targets, limitations, examples and rollback, and [LORA-VALIDATION.md](./LORA-VALIDATION.md) for validation. Adapter weights and prepared caches are not bundled. Mixed experts combined with LoRA have not been integration-tested.
+For Strata-Qwen, choose a PEFT folder, `adapter_model.safetensors` or a LoRA GGUF on the **LoRA adapter** card. Inspect it, enable it and start the service. Scale 1 uses the training scale; scale 0 uses the untouched base. Restart the service when changing it. This experimental option is off by default. It merges the adapter at load time, with Q8_0 re-quantization and extra VRAM and disk use. See [LORA.md](./LORA.md) for supported targets, limitations, examples and rollback, and [LORA-VALIDATION.md](./LORA-VALIDATION.md) for validation. Adapter weights and prepared caches are not bundled. Mixed experts combined with LoRA have not been integration-tested.
 
 [简体中文](./使用说明.md)
 
@@ -14,11 +14,21 @@ A standalone Windows desktop manager for Strata on AMD RDNA2 GPUs, including RX 
 
 ## Quick start
 
-1. Extract the complete release and run `strata-hybrid.exe`. It detects the adjacent `backend` folder automatically.
-2. Under **Launch**, select your model folder containing the original Qwen4-35B-A3B GGUF shards. Under **Tools**, click **One-click setup**.
-3. Return to **Launch** and click **Start service**. Wait for **Ready**, then connect an OpenAI-compatible client to `http://127.0.0.1:8179/v1`. Use the model ID from `/v1/models`. If your OpenCode installation already has the provider configured, select `strata-kickskii/qwen4-35b-a3b`.
+1. Install the preview or extract the main ZIP and run `strata-hybrid.exe`. Both include Strata-Qwen and llama.cpp. To test the optional native engine, quit the manager and extract the matching `strata-glimmer` ZIP beside `strata-hybrid.exe`, merging the `backend` folder. Reopen the manager. Muse-Glimmer on llama.cpp works without the add-on.
+2. Under **Launch**, select the backend. For `llama.cpp` or `strata-glimmer`, choose the original model GGUF. For `strata`, choose the Qwen4-35B-A3B folder containing the original shards, then click **Tools → One-click setup**.
+3. Return to **Launch** and click **Start service**. Wait for **Ready**, then connect an OpenAI-compatible client to `http://127.0.0.1:8179/v1`. Use the model ID from `/v1/models`. If OpenCode has a `strata-hybrid` provider, select `strata-hybrid/qwen4-35b-a3b` or `strata-hybrid/muse-glimmer` to match the loaded model. Start a new session when changing models.
 
-No model weights are included. Setup prepares the native GGUF, Pack, MTP and expert index from your local source files. It leaves the original weights untouched and requires several GB of additional disk space. Select the source model's matching PLE shard and vision projector when using custom prepared paths.
+No model weights are included. Strata-Qwen setup prepares the native GGUF, Pack, MTP and expert index from your local source files. It leaves the original weights untouched and requires several GB of additional disk space. Select the source model's matching PLE shard and vision projector when using custom prepared paths.
+
+### Muse-Glimmer on RX 6800
+
+To reproduce the RX 6800 16 GiB tests with Muse-Glimmer 1.5 30B GSQ-RCO IQ3_XXS, set context `131072`, one slot, `low` effort, thinking budget `0`, temperature `0.25`, top_k `20`, top_p `0.95`. Prompts, tool definitions, history, reasoning and replies share the context window. Text-only requests can use vision off. Enabling vision requires a matching projector. Stop the service before switching backends.
+
+- **llama.cpp:** `q8_0` KV, batch `384`, ubatch `128`, Flash Attention `on`, speculative decoding `none`. Glimmer input embeddings default to `auto`. With enough free VRAM, `ROCm0` puts the IQ3_XXS input table on the first ROCm device as well. This needs about 2.5 GiB of additional VRAM and may interfere with automatic layer placement. Switch back to `auto` if memory is tight.
+- **Driver timeouts:** For Muse-Glimmer on HIP with Q8 KV, the launcher blocks DFlash2 and sets `PAL_DISABLE_SDMA=1`, `GPU_MAX_HW_QUEUES=2` and `AMD_SERIALIZE_COPY=3` only for the llama-server child process. Prompt reuse stays enabled. One run stalled on the third request with all three precautions active and drafting disabled. The cause remains unresolved. If the display stalls or HIP reports a failure, stop the service, save the log and avoid repeated retries.
+- **Native add-on:** choose `q8_0` for both global and sliding-window KV, drafting `off`, CPU FFN `auto` and prefill `dot2-1536`. For portable upgrades, extract both archives into a new directory. Keep `engine-patches/` in place: the launcher checks the `0008` patch and the native executable against the add-on manifest before enabling this profile. Look for `device BF16 embeddings` in the log to confirm that the losslessly compressed input table fits in VRAM. The engine retains the host table if the budget is tight. Alternatives include `int8-512` and `standard`. To remove the add-on, save a switch to another backend, exit the manager and remove only `backend/glimmer/` and `backend/glimmer_support.py`. The main uninstaller leaves manually installed files in place.
+- **Long prompts:** continuous prefill reached a GPU hotspot reading of 110°C on the test card. Check cooling first. With `dot2-1536`, the default 30% duty cycle applies above 8,192 uncached text tokens. The tested single-GPU path pauses every two layers, adding about 2.33 seconds of rest per second of computation. This increases time to first token. Set `100` to disable pauses. This setting does not monitor temperatures. Stop the service if the GPU overheats.
+- **OpenCode:** merge the `strata-hybrid` provider from `src/opencode.example.json` into your existing configuration. The optional `src/opencode-strata-hybrid.ts` plugin checks the served model ID and delegates sampling to the backend. Install it at `~/.config/opencode/plugins/strata-hybrid/index.ts`. Keep the port in both files in sync. Select `strata-hybrid/muse-glimmer` in a new session. `low`, `medium`, `high` and `xhigh` set template strengths 8, 32, 256 and 512. Thinking length varies. `none` maps to `low` for Glimmer.
 
 ## Language and appearance
 

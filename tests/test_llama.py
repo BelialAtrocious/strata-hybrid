@@ -1,16 +1,75 @@
 import importlib.util
 import os
+import struct
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 PROJECT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(PROJECT/'src'))
 spec=importlib.util.spec_from_file_location('llama_support',PROJECT/'src/llama_support.py')
 llama=importlib.util.module_from_spec(spec);spec.loader.exec_module(llama)
 
 
 class LlamaTests(unittest.TestCase):
+    def test_qwen_alias_excludes_mtp_and_other_sizes(self):
+        def string(s):return struct.pack('<Q',len(s))+s
+        def field(key,value):return string(key)+struct.pack('<II',4,value)
+        for layers,mtp,expected in [(40,0,'Qwen4-35B-A3B'),(41,1,'Qwen4-35B-A3B'),(48,0,'strata-hybrid')]:
+            self.model.write_bytes(b'GGUF'+struct.pack('<IQQ',3,0,3)+string(b'general.architecture')+
+                                   struct.pack('<I',8)+string(b'qwen4exp')+field(b'qwen4exp.block_count',layers)+
+                                   field(b'qwen4exp.nextn_predict_layers',mtp))
+            self.assertEqual(llama.config(self.root,self.settings)['model_name'],expected)
+
+    def test_muse_identity_effort_and_hip_guard(self):
+        def string(s):return struct.pack('<Q',len(s))+s
+        self.model.write_bytes(b'GGUF'+struct.pack('<IQQ',3,0,1)+string(b'general.architecture')+struct.pack('<I',8)+string(b'muse-glimmer'))
+        cfg=llama.config(self.root,dict(self.settings,Effort='medium'))
+        self.assertEqual(cfg['model_name'],'muse-glimmer')
+        args=cfg['args']
+        self.assertEqual(args[args.index('--alias')+1],'muse-glimmer')
+        self.assertIn('medium',args[args.index('--chat-template-kwargs')+1])
+        with self.assertRaisesRegex(ValueError,'driver timeouts'):
+            llama.config(self.root,dict(self.settings,LlamaKV='q8_0',LlamaSpecType='draft-dflash2'))
+        run=llama.config(self.root,dict(self.settings,LlamaKV='q8_0',LlamaSpecType='none',
+                                       LlamaContext='131072',LlamaUbatch='128',LlamaBatch='384'))
+        q8=run['args']
+        for flag,expected in [('--ctx-size','131072'),('--batch-size','384'),('--ubatch-size','128'),
+                              ('--cache-type-k','q8_0'),('--cache-type-v','q8_0')]:
+            self.assertEqual(q8[q8.index(flag)+1],expected)
+        self.assertNotIn('--spec-draft-model',q8)
+        cpu=llama.config(self.root,dict(self.settings,LlamaKV='q8_0',LlamaGpuLayers='0'))
+        for key in ('--ctx-checkpoints','--cache-ram'):
+            self.assertNotIn(key,q8)
+        self.assertFalse(cpu['muse_hip_q8'])
+        self.assertFalse(cfg['muse_hip_q8'])
+        self.assertTrue(run['muse_hip_q8'])
+        parent=dict(PAL_DISABLE_SDMA='0',GPU_MAX_HW_QUEUES='4',AMD_SERIALIZE_COPY='0',GGML_CUDA_DISABLE_FUSION='0')
+        protected=dict(parent,PAL_DISABLE_SDMA='1',GPU_MAX_HW_QUEUES='2',AMD_SERIALIZE_COPY='3')
+        with patch.dict(os.environ,parent),patch.object(llama.socket,'socket') as sock,patch.object(llama.subprocess,'Popen') as factory:
+            sock.return_value.__enter__.return_value.connect_ex.return_value=1
+            proc=factory.return_value;proc.poll.return_value=0;proc.wait.return_value=0
+            for test,expected in ((run,protected),(cpu,parent),(cfg,parent)):
+                llama.run(test)
+                env=factory.call_args.kwargs['env']
+                self.assertEqual({k:env[k] for k in expected},expected)
+                self.assertEqual({k:os.environ[k] for k in parent},parent)
+                self.assertEqual(env['GGML_CUDA_DISABLE_GRAPHS'],'1')
+
+    def test_input_embeddings_only_move_on_explicit_muse_gpu_request(self):
+        settings=dict(self.settings,LlamaGlimmerEmbedding='ROCm0')
+        self.assertNotIn('--override-tensor',llama.config(self.root,settings)['args'])
+        def string(s):return struct.pack('<Q',len(s))+s
+        self.model.write_bytes(b'GGUF'+struct.pack('<IQQ',3,0,1)+string(b'general.architecture')+struct.pack('<I',8)+string(b'muse-glimmer'))
+        self.assertNotIn('--override-tensor',llama.config(self.root,self.settings)['args'])
+        self.assertNotIn('--override-tensor',llama.config(self.root,dict(settings,LlamaGpuLayers='0'))['args'])
+        args=llama.config(self.root,settings)['args']
+        self.assertEqual(args[args.index('--override-tensor')+1],r'^token_embd\.weight$=ROCm0')
+        with self.assertRaisesRegex(ValueError,'LlamaGlimmerEmbedding'):
+            llama.config(self.root,dict(settings,LlamaGlimmerEmbedding='other'))
+
     def setUp(self):
         tmp=self.enterContext(tempfile.TemporaryDirectory())
         self.root=Path(tmp);(self.root/'llama').mkdir();(self.root/'llama/llama-server.exe').touch()
@@ -131,6 +190,7 @@ class LlamaTests(unittest.TestCase):
             self.assertEqual(env['ROCBLAS_TENSILE_LIBPATH'],str(self.root/'llama/rocblas/library'))
             self.assertEqual(env['PATH'].split(os.pathsep)[0],str(self.root/'llama'))
             self.assertEqual(env['GGML_CUDA_DISABLE_GRAPHS'],'1')
+            self.assertFalse(cfg['muse_hip_q8'])
             self.assertEqual(os.environ['LLAMA_API_KEY'],'unwanted-key')
 
     def test_occupied_port_never_starts_a_child(self):

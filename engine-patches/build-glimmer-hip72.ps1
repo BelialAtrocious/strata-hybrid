@@ -7,7 +7,12 @@ param(
     [int]$Jobs=2,
     [switch]$Wave32Repair,
     [string]$Python='python',
-    [switch]$RepackReserveRepair
+    [switch]$RepackReserveRepair,
+    [switch]$PromptGemm,
+    [switch]$PromptInt8,
+    [switch]$PromptDot2,
+    [switch]$Q8Decode,
+    [switch]$SampledDecode
 )
 $ErrorActionPreference='Stop'
 $HipRoot=$HipRoot.Replace('\','/')
@@ -16,6 +21,11 @@ if($LASTEXITCODE -or $head -ne '233fe3b3d56092434d36943ce7128b102cda3534'){throw
 $verify=@((Join-Path $PSScriptRoot '../src/glimmer_provenance.py'),'--source',$SourceDir)
 if($Wave32Repair){$verify+='--wave32-repair'}
 if($RepackReserveRepair){$verify+='--repack-reserve-repair'}
+if($PromptGemm){$verify+='--prompt-gemm'}
+if($PromptInt8){$verify+='--prompt-int8'}
+if($PromptDot2){$verify+='--prompt-dot2'}
+if($Q8Decode){$verify+='--q8-decode'}
+if($SampledDecode){$verify+='--sampled-decode'}
 & $Python @verify
 if($LASTEXITCODE){throw 'Glimmer source provenance check failed'}
 $env:HIP_PATH=$HipRoot

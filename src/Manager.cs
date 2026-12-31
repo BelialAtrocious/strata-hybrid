@@ -91,7 +91,7 @@ partial class Manager {
         DwmSetWindowAttribute(hwnd,35,ref caption,4);
         DwmSetWindowAttribute(hwnd,36,ref ink,4);
     }
-    Manager(){
+    Manager(bool discoverBackend=true){
         w.SourceInitialized+=(s,e)=>DarkFrame();
         var ico=new IconBitmapDecoder(Resource("icon"),BitmapCreateOptions.None,BitmapCacheOption.OnLoad);
         w.Icon=Get<Image>("Logo").Source=ico.Frames.Last();
@@ -107,7 +107,7 @@ partial class Manager {
         tray.DoubleClick+=(s,e)=>Show();tray.Visible=true;
         var tabs=Get<StackPanel>("Tabs");
         foreach(Button tab in tabs.Children)tab.Click+=(s,e)=>SelectPage(tabs.Children.IndexOf((Button)s));
-        group="EngineOptions";Field("BackendKind","推理后端","strata","strata","llama.cpp","strata-glimmer");Field("RdnaPreset","RDNA2 预设","auto","auto","fast","strict");group=null;
+        group="EngineOptions";Field("BackendKind","推理后端","strata","strata","llama.cpp");Field("RdnaPreset","RDNA2 预设","auto","auto","fast","strict");group=null;
         Field("Context","上下文 · tokens","262144");Field("Resident","常驻 KV · tokens","32768");
         Field("KV","KV 格式","nvfp4","nvfp4","q4_0","k8v4","fp16","fp8");Field("Reserve","显存预留 · MiB","1536");
         Field("Spec","MTP 窗口","3","0","1","2","3","4","5","6","7","8");Field("Threshold","草稿置信度","0.5");
@@ -125,11 +125,11 @@ partial class Manager {
         Bind("CopyLog",()=>{Clipboard.SetText(Box("Logs").Text);Message("日志已复制。");});
         foreach(string id in new[]{"Host","Port"})((TextBox)inputs[id]).TextChanged+=(s,e)=>Text("Url").Text=Endpoint()+"/v1";
         Apply(defaults);SelectPage(0);
-        var found=Find(home)??(File.Exists(location)?Find(File.ReadAllText(location)):null);
+        var found=discoverBackend?(Find(home)??(File.Exists(location)?Find(File.ReadAllText(location)):null)):null;
         if(found!=null)Guard(()=>Load(found));else Message("请选择带有 launch.py 和 bin 文件夹的 Kickskii 后端目录。");
         State();timer.Tick+=(s,e)=>Tick();timer.Start();
         InitLanguage();
-        ((ComboBox)inputs["BackendKind"]).SelectionChanged+=(s,e)=>{UpdateBackendUi();UpdateModel();State();RefreshSetupState();};
+        ((ComboBox)inputs["BackendKind"]).SelectionChanged+=(s,e)=>{if(Value("BackendKind")==null)return;UpdateBackendUi();UpdateModel();State();if(page==3)RefreshSetupState();};
         ((ComboBox)inputs["RdnaPreset"]).SelectionChanged+=(s,e)=>{UpdatePreset();UpdateBackendUi();};
         UpdateBackendUi();
     }
@@ -162,10 +162,11 @@ partial class Manager {
             Load(p);Write(location,p);State();
         }
     }
-    string modelName="—",quant="—";
+    string modelName="—",quant="—",qwenName="Qwen4-35B-A3B";
     void Identify(string p){
         string kickName=V(Read<Obj>(Path.Combine(p,"Kickskii.json")),"model_name");
-        if(!string.IsNullOrEmpty(kickName))modelName=kickName;
+        qwenName=string.IsNullOrEmpty(kickName)?"Qwen4-35B-A3B":kickName;
+        modelName=qwenName;
         string file=null;
         string manifest=Path.Combine(p,"model.json");
         if(File.Exists(manifest)){
@@ -191,12 +192,17 @@ partial class Manager {
     void Load(string p){
         Identify(p);
         root=p;Box("Backend").Text=p;Box("Backend").ToolTip=p;
+        rocCacheAt=DateTime.MinValue;
         Write(location,root);
         var cfg=File.Exists(FileAt("manager.json"))?Read<Settings>(FileAt("manager.json")):new Settings();
+        bool hasGlimmer=HasGlimmer(p);
+        SetBackendChoices(hasGlimmer);
         Apply(cfg);Box("Model").Text=cfg.ContainsKey("Model")?cfg["Model"]:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),@".lmstudio\models\ISTA-DASLab\Qwen4-35B-A3B-GSQ-RCO-GGUF");
         bundledModel=Box("Model").Text;
-        console=Tail(FileAt("manager.log"));Message("已识别 Kickskii 后端。请确认模型目录后到「工具」页点击「一键配置」。");
-        if(w.FindName("SetupState")!=null)RefreshSetupState();
+        console=Tail(FileAt("manager.log"));
+        if(!hasGlimmer&&cfg.ContainsKey("BackendKind")&&cfg["BackendKind"]=="strata-glimmer")Message(MissingGlimmer);
+        else Message(IsQwen?"已识别 Kickskii 后端。请确认模型目录后到「工具」页点击「一键配置」。":"选择原始 GGUF，直接检查并启动，无需标定或转换。");
+        if(page==3)RefreshSetupState();
     }
     double Number(string k,double low,double high,bool whole){
         double x;if(!double.TryParse(Value(k),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out x)||double.IsNaN(x)||x<low||x>high||(whole&&x!=Math.Truncate(x)))throw new Exception(k+" 应在 "+low+" 到 "+high+" 之间"+(whole?"且为整数":""));return x;
@@ -308,7 +314,13 @@ partial class Manager {
         try{
             if(!connected&&!ready){if(seconds>180)Message("加载时间较长，建议检查后台日志。");return;}
             var m=await Task.Run(()=>llama?LlamaMetrics(url):Http(url+"/metrics"));if(server!=proc)return;
-            if(!connected){connected=true;State();Message(IsLlama?"llama.cpp ready · API model: strata-hybrid":IsGlimmer?"strata-glimmer ready · API model: muse-glimmer":"服务已就绪。"+(Value("Port")=="8179"?"可在 OpenCode 选择 strata-kickskii/qwen4-35b-a3b。":"请同步更新客户端端口。"));if(Value("Browser")=="开启")OpenChat();}
+            if(!connected){
+                if(llama){
+                    var index=await Task.Run(()=>Http(url+"/v1/models"));if(server!=proc)return;
+                    llamaAlias=ApiModelName(index);
+                }
+                connected=true;State();Message(IsLlama?"llama.cpp ready · API model: "+llamaAlias:IsGlimmer?"strata-glimmer ready · API model: muse-glimmer":"服务已就绪。"+(Value("Port")=="8179"?"可在 OpenCode 选择 strata-hybrid/qwen4-35b-a3b。":"请同步更新客户端端口。"));if(Value("Browser")=="开启")OpenChat();
+            }
             if(IsLlama)RenderLlama(m);else if(IsGlimmer)RenderGlimmer(m);else Render(m);
         }catch(Exception e){if(server==proc){Message("监控读取失败，正在重试。"+e.Message);Text("MonitorState").Text="监控连接中断；当前显示上次采样，非实时数据。";}}finally{polling=false;}
     }

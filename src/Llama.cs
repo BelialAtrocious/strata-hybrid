@@ -21,6 +21,7 @@ partial class Manager {
         Toggle("LlamaMoeCache","MoE 自动缓存");Field("LlamaFlash","Flash Attention","auto","auto","on","off");
         Field("LlamaBatch","Batch tokens","2048");Field("LlamaUbatch","Microbatch tokens","512");Field("LlamaParallel","Parallel slots","1");
         Field("LlamaVision","视觉设备","off","off","cpu","gpu");Field("LlamaImageTokens","图像 token 上限","1024");
+        Field("LlamaGlimmerEmbedding","Glimmer 输入嵌入","auto","auto","ROCm0");
         group="LlamaSpecOptions";
         Field("LlamaSpecType","投机解码","none","none","draft-mtp","draft-simple","draft-eagle3","draft-dflash","draft-dflash2","draft-dspark","draft-lilicorr","ngram-simple","ngram-map-k","ngram-map-k4v","ngram-mod","ngram-cache");
         Field("LlamaDraftMax","草稿最大 tokens","3");Field("LlamaDraftMin","草稿最小 tokens","0");
@@ -35,7 +36,12 @@ partial class Manager {
         Field("GlimmerDrafting","Glimmer 投机解码","off","off","dflash2");Field("GlimmerDraftK","DFlash2 草稿长度","7","4","7","8","15");
         Field("GlimmerSuffix","Suffix lookahead","auto","auto","0","1");Field("GlimmerHostSelector","CPU 草稿选择器","auto","auto","0","1");
         Field("GlimmerCpuFfn","CPU FFN 分组 · auto / N","auto");Field("GlimmerVision","Glimmer 视觉设备","off","off","auto","cpu","gpu");
-        Field("GlimmerSlotCache","Glimmer 会话缓存 MiB","0");Field("GlimmerRdna2Attention","RDNA2 dot2 attention · 实验","0","0","1");
+        Field("GlimmerSlotCache","Glimmer 会话缓存 MiB","0");Field("GlimmerRdna2Attention","旧版 dot2 解码 · 已停用","0","0");
+        inputs["GlimmerRdna2Attention"].IsEnabled=false;
+        Field("GlimmerPrefill","预填充 · 双 q8 / ≤128K","standard","standard","fp32-512","int8-512","dot2-1536");
+        Field("GlimmerLongPrefillDuty","长提示占空比 % · dot2","30","30","40","50","60","75","100");
+        ((ComboBox)inputs["GlimmerPrefill"]).SelectionChanged+=(s,e)=>
+            inputs["GlimmerLongPrefillDuty"].IsEnabled=Value("GlimmerPrefill")=="dot2-1536";
         group=null;
         AddPath("GlimmerModel","Muse-Glimmer GGUF","GlimmerPaths");AddPath("GlimmerDraftModel","Glimmer DFlash2 GGUF","GlimmerPaths");AddPath("GlimmerProjector","Glimmer mmproj","GlimmerPaths");
         ((TextBox)inputs["GlimmerModel"]).TextChanged+=(s,e)=>UpdateModel();
@@ -45,10 +51,13 @@ partial class Manager {
         Get<Border>("LlamaCard").Visibility=IsLlama?Visibility.Visible:Visibility.Collapsed;
         Get<Border>("GlimmerCard").Visibility=IsGlimmer?Visibility.Visible:Visibility.Collapsed;
         Get<Border>("LoraCard").Visibility=IsQwen?Visibility.Visible:Visibility.Collapsed;
+        Text("QwenSetupHint").Visibility=IsQwen?Visibility.Visible:Visibility.Collapsed;
+        // llama.cpp can still use the folder when no explicit GGUF is selected.
+        Get<DockPanel>("ModelFolder").Visibility=IsGlimmer?Visibility.Collapsed:Visibility.Visible;
         foreach(string key in flags.Concat(new[]{"Context","Resident","KV","Spec","Threshold","Vision","Threads","R","DR","MinB","Pin","Keep","Prefill","Cache","Slots","PromptCache","CacheEvery","CacheTail","CacheSpread","PleIo","LargePages","PleOn","MtpOn","DenseSame","ImageTokens","Pack","Native","Ple","Profile","MtpDir","Tokenizer","Projector","Reader","Deterministic","RdnaPreset"}))
             if(inputs.ContainsKey(key))((FrameworkElement)inputs[key].Parent).IsEnabled=IsQwen;
         Text("BackendHint").Text=IsLlama
-            ?I18n.Translate("llama.cpp 直接读取原始 GGUF，无需 Pack。Strata 专用设置不生效；API 模型名为 strata-hybrid。")
+            ?I18n.Translate("llama.cpp 直接读取原始 GGUF，无需 Pack。API 模型名见 /v1/models。")
             :IsGlimmer?I18n.Translate("Glimmer 独立引擎，仅支持 Muse-Glimmer；使用专用 DFlash2 和视觉模型，不应用 QWEN4 预设。")
             :I18n.Translate("Strata 用于 QWEN4 MoE；保留 NVFP4、PLE、MTP 与混合专家支持。");
         Btn("Fast").IsEnabled=Btn("Strict").IsEnabled=Btn("Neutral").IsEnabled=IsQwen;
@@ -74,6 +83,13 @@ partial class Manager {
         Http(url+"/health");
         return ParsePrometheus(HttpText(url+"/metrics"));
     }
+    string llamaAlias="—";
+    internal static string ApiModelName(Obj index){
+        object data;
+        var models=index.TryGetValue("data",out data)?data as System.Collections.IList:null;
+        var first=models!=null&&models.Count>0?models[0] as Obj:null;
+        return first!=null&&first.ContainsKey("id")?V(first,"id"):"—";
+    }
     void RenderLlama(Obj m){
         double? predicted=Metric(m,"tokens_predicted_total"),prompt=Metric(m,"prompt_tokens_total");
         double? decode=Metric(m,"predicted_tokens_seconds"),prefill=Metric(m,"prompt_tokens_seconds");
@@ -86,7 +102,7 @@ partial class Manager {
         foreach(string key in new[]{"ttft","reuse","context","draft","cpu","ram"})SetMetric(key,"—",I18n.Translate("未采集"));
         double vram=VideoMemory();SetMetric("vram",vram>0?Bytes(vram):"—","Windows GPU");
         Plot("decode",busy?decode:0);Plot("prefill",busy?prefill:0);Plot("cpu",null);Plot("ram",null);
-        Text("Summary").Text="llama.cpp · HIP 7.2 / CPU\nAPI model: strata-hybrid\nPID: "+(server==null?"—":server.Id.ToString());
+        Text("Summary").Text="llama.cpp · HIP 7.2 / CPU\nAPI model: "+llamaAlias+"\nPID: "+(server==null?"—":server.Id.ToString());
         Text("HardwareStats").Text="llama.cpp · b13791\n"+I18n.Translate("未采集的指标显示 —，不使用 Strata 的统计口径。");
         Text("CacheStats").Text="llama.cpp · "+I18n.Translate("原生缓存；Strata 停放与检查点设置不适用。");
         Text("TotalStats").Text="Prompt: "+F(prompt,"N0")+" tokens    Output: "+F(predicted,"N0")+" tokens";

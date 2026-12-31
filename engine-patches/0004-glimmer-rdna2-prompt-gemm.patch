@@ -1,0 +1,87 @@
+--- a/engine/src/glimmer/hip/glimmer_hip_wmma.cuh
++++ b/engine/src/glimmer/hip/glimmer_hip_wmma.cuh
+@@ -28,6 +28,7 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ 
+ namespace strata::glimmer::hip_wmma {
+ 
+@@ -1948,6 +1949,50 @@
+     }
+ }
+ 
++// gfx103x: 128x128 output tile, 16 K per step. Each thread loads one
++// aligned vector per operand. Keep pairs packed through LDS to v_dot2.
++__global__ void __launch_bounds__(256) k_rdna2_prompt_gemm(
++    const uint4* __restrict__ A, const uint4* __restrict__ B,
++    float* __restrict__ C, int M, int N, int K, int ldc, float alpha) {
++#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)
++    using pair = _Float16 __attribute__((ext_vector_type(2)));
++    __shared__ unsigned sa[8][132], sb[8][132];
++    int t = threadIdx.x, x = t % 16, y = t / 16;
++    int m = blockIdx.y * 128, n = blockIdx.x * 128;
++    int r = t / 2, col = (t % 2) * 4;
++    float sum[8][8] = {};
++    for (int k = 0; k < K / 8; k += 2) {
++        size_t at = k + (t % 2);
++        uint4 a = m+r < M ? A[(size_t)(m+r)*(K/8)+at] : uint4{};
++        uint4 b = n+r < N ? B[(size_t)(n+r)*(K/8)+at] : uint4{};
++        sa[col][r]=a.x; sa[col+1][r]=a.y; sa[col+2][r]=a.z; sa[col+3][r]=a.w;
++        sb[col][r]=b.x; sb[col+1][r]=b.y; sb[col+2][r]=b.z; sb[col+3][r]=b.w;
++        hip_dev::lds_barrier();
++#pragma unroll
++        for (int q = 0; q < 8; ++q) {
++            pair av[8], bv[8];
++#pragma unroll
++            for (int i=0; i<8; ++i) {
++                av[i]=__builtin_bit_cast(pair,sa[q][y+16*i]);
++                bv[i]=__builtin_bit_cast(pair,sb[q][x+16*i]);
++            }
++#pragma unroll
++            for (int i=0; i<8; ++i)
++#pragma unroll
++                for (int j=0; j<8; ++j)
++                    sum[i][j]=__builtin_amdgcn_fdot2(av[i],bv[j],sum[i][j],false);
++        }
++        hip_dev::lds_barrier();
++    }
++#pragma unroll
++    for (int i=0; i<8; ++i)
++#pragma unroll
++        for (int j=0; j<8; ++j)
++            if (m+y+16*i < M && n+x+16*j < N)
++                C[(size_t)(m+y+16*i)*ldc+n+x+16*j]=alpha*sum[i][j];
++#endif
++}
++
+ template <int TypeMode>
+ __global__ void __launch_bounds__(256) k_hip_dense_tiled_gemm(
+     const void* __restrict__ A,
+@@ -2281,6 +2326,25 @@
+     int M, int N, int K, int ldc, float alpha, hipStream_t stream,
+     bool has_wmma = true) {
+     if (!A || !B || !C || M <= 0 || N <= 0 || K <= 0) return false;
++    if (!has_wmma && M >= 64 && K % 16 == 0 && ((uintptr_t(A) | uintptr_t(B)) & 15u) == 0) {
++        static thread_local int last_device = -1;
++        static thread_local bool supported = false;
++        int d = 0;
++        if (hipGetDevice(&d) != hipSuccess) return false;
++        if (last_device != d) {
++            hipDeviceProp_t p{};
++            supported = hipGetDeviceProperties(&p, d) == hipSuccess &&
++                (std::strncmp(p.gcnArchName,"gfx1030",7)==0 || std::strncmp(p.gcnArchName,"gfx1031",7)==0 ||
++                 std::strncmp(p.gcnArchName,"gfx1032",7)==0);
++            last_device = d;
++        }
++        if (supported) {
++            const dim3 grid((N+127)/128,(M+127)/128);
++            detail::k_rdna2_prompt_gemm<<<grid,256,0,stream>>>(reinterpret_cast<const uint4*>(A),
++                reinterpret_cast<const uint4*>(B), C,M,N,K,ldc,alpha);
++            return hipGetLastError() == hipSuccess;
++        }
++    }
+     const auto* a16 = reinterpret_cast<const uint16_t*>(A);
+     const auto* b16 = reinterpret_cast<const uint16_t*>(B);
+     if (has_wmma) {

@@ -11,7 +11,7 @@ using System.Windows.Controls;
 partial class Manager {
     bool settingUp;
     DateTime rocCacheAt=DateTime.MinValue,privCacheAt=DateTime.MinValue;
-    string rocTable="";
+    string rocTable="",rocProbe="";
     bool privReady;
 
     void SetupControls(){
@@ -63,15 +63,21 @@ partial class Manager {
     }
 
     string RocblasDesc(){
-        string o=ProbeRocblas();
-        var m=Regex.Match(o,@"device_arch=(\S+)\s+mp=(\d+)");
+        var m=Regex.Match(rocProbe,@"device_arch=(\S+)\s+mp=(\d+)");
         return m.Success?"（"+m.Groups[1].Value+"）":"";
     }
 
+    static bool HasGlimmer(string directory){
+        return new[]{"runtime/python.exe","glimmer_support.py","glimmer/strata-glimmer.exe","glimmer/amdhip64_7.dll","glimmer/terminal/serve/server.py"}
+            .All(f=>File.Exists(Path.Combine(directory,f)));
+    }
+    void SetBackendChoices(bool glimmer){
+        ((ComboBox)inputs["BackendKind"]).ItemsSource=glimmer?new[]{"strata","llama.cpp","strata-glimmer"}:new[]{"strata","llama.cpp"};
+    }
     bool RuntimeOk(){
         if(root==""||!Directory.Exists(root))return false;
         if(IsLlama)return new[]{"runtime/python.exe","llama_support.py","llama/llama-server.exe","llama/ggml-hip.dll","llama/amdhip64_7.dll","llama/rocblas.dll","llama/llama-server-impl.dll"}.All(f=>File.Exists(FileAt(f)));
-        if(IsGlimmer)return new[]{"runtime/python.exe","glimmer_support.py","glimmer/strata-glimmer.exe","glimmer/amdhip64_7.dll","glimmer/terminal/serve/server.py"}.All(f=>File.Exists(FileAt(f)));
+        if(IsGlimmer)return HasGlimmer(root);
         string[] need={"bin/strata.exe","bin/amdhip64_7.dll","bin/rocm/bin/rocblas.dll","bin/tune_rocblas.exe","runtime/python.exe","terminal/serve/server.py"};
         return need.All(f=>File.Exists(FileAt(f)));
     }
@@ -107,8 +113,14 @@ partial class Manager {
             var psi=new ProcessStartInfo(FileAt("bin/tune_rocblas.exe"),"--probe"){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             psi.EnvironmentVariables["PATH"]=FileAt("bin")+";"+FileAt("bin/rocm/bin")+";"+psi.EnvironmentVariables["PATH"];
             using(var p=Process.Start(psi)){
-                string o=p.StandardOutput.ReadToEnd()+" "+p.StandardError.ReadToEnd();p.WaitForExit();
-                return p.ExitCode==0?o:"";
+                var stdout=p.StandardOutput.ReadToEndAsync();
+                var stderr=p.StandardError.ReadToEndAsync();
+                if(!p.WaitForExit(5000)){
+                    if(!p.HasExited)p.Kill();
+                    return "";
+                }
+                if(p.ExitCode!=0||!Task.WaitAll(new Task[]{stdout,stderr},1000))return "";
+                return stdout.Result+" "+stderr.Result;
             }
         }catch(Exception){return "";}
     }
@@ -116,8 +128,8 @@ partial class Manager {
     string RocblasTable(){
         if((DateTime.Now-rocCacheAt).TotalSeconds<20)return rocTable;
         rocCacheAt=DateTime.Now;rocTable="";
-        string o=ProbeRocblas();
-        var m=Regex.Match(o,@"device_arch=(\S+)\s+mp=(\d+)\s+rocblas_version=(\S+)");
+        rocProbe=ProbeRocblas();
+        var m=Regex.Match(rocProbe,@"device_arch=(\S+)\s+mp=(\d+)\s+rocblas_version=(\S+)");
         if(!m.Success)return "";
         string name=m.Groups[1].Value+"-mp"+m.Groups[2].Value+"-rocblas-"+m.Groups[3].Value+".txt";
         string inBin=FileAt("bin/"+name);

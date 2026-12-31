@@ -1,3 +1,44 @@
+# 1.6.0-preview.3 · 预发布 / Prerelease
+
+## 选择下载文件
+
+- `strata-hybrid-1.6.0-preview.3.zip` 或 `strata-hybrid-1.6.0-preview.3-Setup-x64.exe`：均含 Strata-Qwen 和 llama.cpp。安装版使用独立的 Preview 目录。使用 llama.cpp 运行 Muse-Glimmer 只需主包。
+- `strata-glimmer-1.6.0-preview.3.zip`：实验性原生引擎，依赖同版本主包。退出管理器，解压到 `strata-hybrid.exe` 旁并合并 `backend` 文件夹；重启管理器后自动出现 `strata-glimmer` 选项。升级便携版请使用新目录。`dot2-1536` 会校验主包补丁和附加包的引擎哈希。卸载预览版保留手动添加的文件。所有包均不含模型。
+- `SHA256SUMS-1.6.0-preview.3.txt`：三个下载文件的 SHA256。
+
+正式版和预览版可以分别安装。切换版本前，请先停止服务并在托盘中退出原管理器。两版共用单实例限制；只关闭窗口可能会重新唤起已运行的版本。
+
+## 模型识别与推理设置
+
+- llama.cpp 从 GGUF 元数据区分 Muse-Glimmer 与 Qwen4-35B-A3B。OpenCode V2 示例和插件见 `src/opencode.example.json`、`src/opencode-strata-hybrid.ts`。插件按 `/v1/models` 核对当前服务。两个 Glimmer 后端都选 `strata-hybrid/muse-glimmer`，换模型后请新建会话。`low / medium / high / xhigh` 对应模板强度 `8 / 32 / 256 / 512`，不限定思考长度。
+- 原生 `dot2-1536` 需要全局和滑窗 KV 均为 `q8_0`、上下文 ≤131072、草稿关闭、CPU FFN `auto` 或 `0`。提示使用 INT8 投影和带半精度舍入的注意力，解码使用 FP32 Wave32。关闭曾导致乱码的旧解码路径；增加采样优化、后缀预测验证、窄 Q4_K 投影回退和无损 BF16 嵌入压缩。具体配置和复测方法见[引擎说明](THREE-ENGINES.md)。
+- **散热**：原生 `dot2-1536` 超过 8192 个未缓存文本 token 时，默认以 30% 占空比分段暂停，测试配置下每两层暂停一次，等待时间计入首个 token。持续预填充曾令本机显卡热点达到 110°C。此选项不测温；长输入前请确认散热，过热立即停止推理。
+- **驱动超时仍有风险**：llama.cpp 已拦截 Muse-Glimmer 的 GPU Q8 KV 与 DFlash2 组合。即便关闭草稿、禁用 SDMA、限制硬件队列并同步 HIP 复制，一轮连续请求仍在第三条卡住。测试守护程序中止了该进程，随后显卡自行恢复。根因尚未确定。遇到卡顿或 HIP 错误，请停止推理，保存日志，避免连续重试。
+
+## RX 6800 实测
+
+Windows，RX 6800 16 GiB，HIP 7.2，Muse-Glimmer 1.5 30B GSQ-RCO IQ3_XXS。双方均配置 131072 上下文、Q8 KV、单并发、CPU 视觉投影、无草稿模型，文本权重全放入显存。llama.cpp b13791 采用 `batch 384 / ubatch 128`、Flash Attention `on`、输入嵌入 `ROCm0`；原生选择 `dot2-1536`、`suffix auto`。这些是本机测试参数，需手动选择。
+
+| 测量项 | strata-glimmer | llama.cpp |
+| --- | ---: | ---: |
+| 鹈鹕骑自行车 SVG，固定 2048 输出：首个 token | 16.19 s | 19.63 s |
+| 同一请求：解码速度 | 45.74 tok/s | 32.17 tok/s |
+| 同一请求：总时间 | 60.94 s | 83.25 s |
+| 完整 SVG：输出 token / 总时间 | 2622 / 73.67 s | 2807 / 106.81 s |
+| 复用提示后首个 token | 0.344 s | 0.437 s |
+| 随后六次算术追问 | 6/6 正确 | 首次追问卡住，停止测试 |
+| 小说、Python 和方案分析，定长加权解码 | 40.18 tok/s | 32.25 tok/s |
+
+上表原生数据取自调整长提示暂停方式前的候选 R3，均未触发长提示暂停。附加包 R4 的六组数值测试输出与 R3 逐字节一致。完整 SVG 均正常结束并通过 XML 解析，输出长度不同。多任务另起服务，前三项分别截断在 1024、1024 和 768 个输出 token，两边另测的 JSON 排序与求和都正确。llama.cpp 多任务数据取自相同二进制和 HIP 设置的较早测试。原生多任务的热点峰值达到 98°C。
+
+各组使用新服务和同一套 OpenCode 系统提示、11 个工具定义，`low`、温度 0.25、top_k 20、top_p 0.95、seed 42。窗口最小化；桌面负载会影响速度。计时不含加载，解码速度按（完成 token 数 − 1）÷（总时间 − 首个 token 时间）计算，包含思考。定长样本仅用于比较速度。实机仅验证 gfx1030 文本推理；gfx1031、gfx1032 已构建，图像理解与其他显卡未实测。
+
+**接近 128K 的单次检索：** 附加包 R4 在 30% 占空比下处理了 126,403 个未缓存 token，首个 token 用时 1,157.80 秒，总计 **19 分 20 秒**，热点峰值 93°C。早期 llama.cpp 对照为 126,454 个未缓存 token、**7 分 42 秒**，该轮输入嵌入仍在主机，未开启本轮三项 HIP 设置。两边均答对了资料开头的名字和车架颜色。此项使用重复填充文本，不能代表一般的长文本理解能力。考虑到长提示延迟和散热，原生引擎继续单独提供。
+
+**English:** The portable ZIP and the installer include Strata-Qwen and llama.cpp. Exit any running manager from the system tray before switching versions. To test the experimental native engine, extract the matching `strata-glimmer` ZIP next to `strata-hybrid.exe`, merge `backend` and reopen the manager. Native `dot2-1536` improved decoding on RX 6800. Its default cooling pauses made the uncached 126K retrieval take 19 min 20 s, with a 93°C peak hotspot. Monitor temperatures separately. The llama.cpp HIP timeout remains unresolved. See [the guide](USER-GUIDE.md).
+
+---
+
 # 1.6.0-preview.2 · Glimmer 修复候选（仅便携版）
 
 **GitHub Pre-release，仅用于真实任务反馈；不替代 v1.5.0 正式版。下载 ZIP 解压到新目录，不覆盖旧便携版／安装版。本次不提供 Setup 安装包。**

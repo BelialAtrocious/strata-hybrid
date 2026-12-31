@@ -5,9 +5,16 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import time
 import urllib.request
+
+
+# Process-local HIP 7.2 precautions for the Muse Q8 server on Windows.
+# PAL_DISABLE_SDMA on its own still allowed a stall after prompt reuse on
+# RX 6800. Limit hardware queues and wait on both sides of HIP copies too.
+MUSE_HIP_Q8_ENV = {'PAL_DISABLE_SDMA': '1', 'GPU_MAX_HW_QUEUES': '2', 'AMD_SERIALIZE_COPY': '3'}
 
 
 def integer(settings, key, default, low, high):
@@ -46,6 +53,65 @@ def model_file(settings):
     return path
 
 
+def model_identity(path):
+    """Read GGUF architecture and, for Qwen4, the non-MTP layer count."""
+    widths = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    with Path(path).open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
+        def read(n):
+            data = stream.read(n)
+            if len(data) != n:raise ValueError('Truncated GGUF metadata')
+            return data
+        def number(fmt):return struct.unpack(fmt, read(struct.calcsize(fmt)))[0]
+        def skip(n):
+            if n > size - stream.tell():raise ValueError('Invalid GGUF metadata length')
+            stream.seek(n, 1)
+        def text(keep=False):
+            n = number('<Q')
+            if keep:
+                if n > 4096:raise ValueError('GGUF metadata string too long')
+                return read(n).decode('utf8')
+            skip(n)
+        def value(kind):
+            if kind in widths:skip(widths[kind])
+            elif kind == 8:text()
+            elif kind == 9:
+                element = number('<I');count = number('<Q')
+                if element in widths:skip(widths[element] * count)
+                elif element == 8:
+                    if count > size // 8:raise ValueError('Invalid GGUF array length')
+                    for _ in range(count):text()
+                else:raise ValueError('Unsupported GGUF array type')
+            else:raise ValueError('Invalid GGUF metadata type')
+        if read(4) != b'GGUF' or number('<I') not in (2, 3):raise ValueError('Unsupported GGUF version')
+        number('<Q')  # tensor count
+        count = number('<Q')
+        if count > size // 12:raise ValueError('Invalid GGUF metadata count')
+        arch = blocks = None
+        nextn = 0
+        for _ in range(count):
+            key = text(True);kind = number('<I')
+            if key == 'general.architecture':
+                if kind != 8:raise ValueError('Invalid GGUF architecture field')
+                arch = text(True)
+                if arch != 'qwen4exp':return arch, None
+            elif kind == 4 and key == 'qwen4exp.block_count':blocks = number('<I')
+            elif kind == 4 and key == 'qwen4exp.nextn_predict_layers':nextn = number('<I')
+            else:value(kind)
+        if arch:return arch, blocks - nextn if blocks is not None else None
+    raise ValueError('GGUF is missing general.architecture')
+
+
+def api_model(model):
+    try:
+        arch, layers = model_identity(model)
+    except ValueError:
+        return 'strata-hybrid'  # Older/unknown GGUF metadata: defer validation to llama.cpp.
+    if arch == 'muse-glimmer':return 'muse-glimmer'
+    if arch == 'qwen4exp' and layers == 40:return 'Qwen4-35B-A3B'
+    return 'strata-hybrid'
+
+
 def config(root, settings):
     root = Path(root).resolve()
     if settings.get('LoraOn') == '开启':
@@ -72,13 +138,23 @@ def config(root, settings):
     parallel = integer(settings, 'LlamaParallel', 1, 1, 64)
     batch = integer(settings, 'LlamaBatch', 2048, 1, 32768)
     ubatch = integer(settings, 'LlamaUbatch', 512, 1, batch)
-    args = ['--model', str(model), '--alias', 'strata-hybrid', '--host', '127.0.0.1', '--port', str(port),
+    alias = api_model(model)
+    muse_hip_q8 = alias == 'muse-glimmer' and layers != '0' and kv == 'q8_0'
+    if muse_hip_q8 and settings.get('LlamaSpecType') == 'draft-dflash2':
+        raise ValueError('Muse-Glimmer HIP: q8_0 KV + DFlash2 blocked after driver timeouts. Set LlamaSpecType=none to retain q8_0.')
+    args = ['--model', str(model), '--alias', alias, '--host', '127.0.0.1', '--port', str(port),
             '--ctx-size', str(context), '--threads', str(threads), '--gpu-layers', layers,
             '--fit-target', str(integer(settings, 'Reserve', 1536, 0, 32768)),
             '--cache-type-k', kv, '--cache-type-v', kv, '--parallel', str(parallel), '--metrics', '--slots',
             '--batch-size', str(batch), '--ubatch-size', str(ubatch), '--flash-attn', flash, '--offline',
             '--jinja', '--reasoning-format', 'deepseek']
     if layers=='0':args += ['--device','none']
+    # llama.cpp normally maps token_embd.weight on the host even with all
+    # layers offloaded. A tensor override can prevent auto-fit from reducing
+    # the layer count, so leave it opt-in and specific to Muse on HIP.
+    if alias == 'muse-glimmer' and layers != '0' and choice(
+            settings, 'LlamaGlimmerEmbedding', 'auto', ('auto', 'ROCm0')) == 'ROCm0':
+        args += ['--override-tensor', r'^token_embd\.weight$=ROCm0']
     if settings.get('LlamaMoeCache') == '开启':
         if layers=='0':raise ValueError('Disable automatic MoE cache for CPU-only mode')
         args += ['--moe-cache-fit']
@@ -101,12 +177,18 @@ def config(root, settings):
         args += [flag, str(int(n)) if key == 'top_k' else str(n)]
     if settings.get('seed'):
         args += ['--seed', str(integer(settings, 'seed', 1, 0, 4294967294))]
-    if settings.get('Effort') == 'none':
+    if alias == 'muse-glimmer':
+        effort = choice(settings, 'Effort', 'high', ('none', 'low', 'medium', 'high', 'xhigh'))
+        args += ['--chat-template-kwargs', json.dumps({'reasoning_effort': 'low' if effort == 'none' else effort})]
+        if int(settings.get('Budget', 0)) > 0:
+            args += ['--reasoning-budget', str(integer(settings, 'Budget', 0, 0, context))]
+    elif settings.get('Effort') == 'none':
         args += ['--reasoning-budget', '0', '--chat-template-kwargs', '{"enable_thinking":false}']
     elif int(settings.get('Budget', 0)) > 0:
         args += ['--reasoning-budget', str(integer(settings, 'Budget', 0, 0, context))]
     return dict(backend_kind='llama.cpp', exe=str(exe), cwd=str(root), args=args, host='127.0.0.1', port=port,
-                model_name='strata-hybrid', model=str(model), context=context, kv=kv,strata_hybrid_settings=dict(settings))
+                 model_name=alias, model=str(model), context=context, kv=kv,
+                 muse_hip_q8=muse_hip_q8, strata_hybrid_settings=dict(settings))
 
 
 def choice(settings, key, default, allowed):
@@ -168,6 +250,10 @@ def run(cfg):
     env['PATH'] = str(local) + os.pathsep + env.get('PATH', '')
     env.update(HIP_PATH=str(local),ROCM_PATH=str(local),ROCM_HOME=str(local),ROCBLAS_TENSILE_LIBPATH=str(local/'rocblas/library'))
     env['GGML_CUDA_DISABLE_GRAPHS']='1'  # Conservative Windows WDDM / HIP 7.2 default.
+    if cfg.get('muse_hip_q8'):
+        env.update(MUSE_HIP_Q8_ENV)
+        flags = ' '.join(f'{key}={value}' for key,value in MUSE_HIP_Q8_ENV.items())
+        print(f'[llama.cpp] Muse-Glimmer HIP Q8: {flags} (RX 6800 precautions).',flush=True)
     proc = subprocess.Popen([cfg['exe'], *cfg['args']], cwd=cfg['cwd'], env=env)
     try:
         url = f"http://127.0.0.1:{cfg['port']}"

@@ -6,55 +6,15 @@ import os
 from pathlib import Path
 import runpy
 import socket
-import struct
 import sys
 
-from llama_support import choice, gguf_file, integer
+from llama_support import choice, gguf_file, integer, model_identity
 
 COMMIT = '233fe3b3d56092434d36943ce7128b102cda3534'
 
 
 def architecture(path):
-    """Read only GGUF metadata, with bounds checks; never map tensor weights."""
-    widths = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-    with Path(path).open('rb') as stream:
-        size = os.fstat(stream.fileno()).st_size
-        def read(n):
-            data = stream.read(n)
-            if len(data) != n:raise ValueError('Truncated GGUF metadata')
-            return data
-        def number(fmt):return struct.unpack(fmt, read(struct.calcsize(fmt)))[0]
-        def skip(n):
-            if n > size - stream.tell():raise ValueError('Invalid GGUF metadata length')
-            stream.seek(n, 1)
-        def text(keep=False):
-            n = number('<Q')
-            if keep:
-                if n > 4096:raise ValueError('GGUF metadata string too long')
-                return read(n).decode('utf8')
-            skip(n)
-        def value(kind):
-            if kind in widths:skip(widths[kind])
-            elif kind == 8:text()
-            elif kind == 9:
-                element = number('<I');count = number('<Q')
-                if element in widths:skip(widths[element] * count)
-                elif element == 8:
-                    if count > size // 8:raise ValueError('Invalid GGUF array length')
-                    for _ in range(count):text()
-                else:raise ValueError('Unsupported GGUF array type')
-            else:raise ValueError('Invalid GGUF metadata type')
-        if read(4) != b'GGUF' or number('<I') not in (2, 3):raise ValueError('Unsupported GGUF version')
-        number('<Q')  # tensor count
-        count = number('<Q')
-        if count > size // 12:raise ValueError('Invalid GGUF metadata count')
-        for _ in range(count):
-            key = text(True);kind = number('<I')
-            if key == 'general.architecture':
-                if kind != 8:raise ValueError('Invalid GGUF architecture field')
-                return text(True)
-            value(kind)
-    raise ValueError('GGUF is missing general.architecture')
+    return model_identity(path)[0]
 
 
 def config(root, settings):
@@ -84,7 +44,30 @@ def config(root, settings):
         args += ['--mmproj', str(gguf_file(settings.get('GlimmerProjector', ''), 'Muse-Glimmer projector')), '--vision-mode', vision]
     info = model.stat()
     identity = hashlib.sha256(f'{model}|{info.st_size}|{info.st_mtime_ns}'.encode()).hexdigest()[:20]
-    env = {'STRATA_GLIMMER_PA_RDNA2': choice(settings, 'GlimmerRdna2Attention', '0', ('0', '1'))}
+    # Legacy portable profiles may opt into an attention path which corrupts
+    # q8 prompts on gfx1030. Keep the validated standard attention path.
+    attention = choice(settings, 'GlimmerRdna2Attention', '0', ('0', '1'))
+    if attention == '1':
+        print('[glimmer] Ignoring legacy RDNA2 attention after incorrect output on RX 6800.', file=sys.stderr, flush=True)
+    env = {'STRATA_GLIMMER_PA_RDNA2': '0'}
+    # The FP32 tiled prefill kernel is independent of the broken dot2 PA path.
+    # Keep a bounded scratch allocation and the smaller DFlash2 history ring.
+    prefill = choice(settings, 'GlimmerPrefill', 'standard', ('standard', 'fp32-512', 'int8-512', 'dot2-1536'))
+    if prefill == 'dot2-1536' and (drafting != 'off' or cpu_ffn not in ('0','auto')):
+        print('[glimmer] dot2-1536 requires no draft and GPU FFN; falling back to int8-512.', file=sys.stderr, flush=True)
+        prefill = 'int8-512'
+    if prefill != 'standard':
+        if context <= 131072 and kv == 'q8_0' and settings.get('GlimmerSwaKV') == 'q8_0':
+            # The explicit flag, unlike the environment variable, keeps the compact ring.
+            args += ['--prefill-chunk', '1536' if prefill == 'dot2-1536' else '512']
+            env.update(GLIMMER_KV_FLASH_FP32='1', GLIMMER_IQ_REPACK='0')
+            if prefill in ('int8-512','dot2-1536'):env['GLIMMER_RDNA2_PREFILL'] = '1'
+            if prefill == 'dot2-1536':
+                env['GLIMMER_PROMPT_DOT2'] = '1'
+                duty = choice(settings, 'GlimmerLongPrefillDuty', '30', ('100', '75', '60', '50', '40', '30'))
+                if duty != '100':env['GLIMMER_LONG_PREFILL_DUTY'] = duty
+        else:
+            print(f'[glimmer] {prefill} requires q8_0 global + SWA KV and context <= 131072; using standard prefill.', file=sys.stderr, flush=True)
     sampling = {}
     for key, default, low, high in [('temperature', 1, 0, 2), ('top_p', .95, .001, 1), ('top_k', 20, 1, 64)]:
         value = float(settings.get(key, default))
@@ -93,13 +76,13 @@ def config(root, settings):
         sampling[key] = int(value) if key == 'top_k' else value
     if settings.get('seed'):sampling['seed'] = integer(settings, 'seed', 1, 0, 2147483647)
     effort = choice(settings, 'Effort', 'high', ('none', 'low', 'medium', 'high', 'xhigh'))
+    if effort == 'none':effort = 'low'  # Muse has no no-thinking template.
     return dict(backend_kind='strata-glimmer', exe=str(local/'strata-glimmer.exe'), cwd=str(root),
                 args=args, env=env, lib_dirs=[str(local)], log=str(root/'Glimmer.log'),
                 tokenizer=str(root/'glimmer-cache'/identity/'tokenizer'), arch='muse-glimmer', backend='hip',
                 model_name='muse-glimmer', model=str(model), context=context, kv=kv,
                 host='127.0.0.1', port=integer(settings, 'Port', 8179, 1, 65535),
-                sampling=sampling, effort='off' if effort == 'none' else effort,
-                thinking='off' if effort == 'none' else 'on', reasoning_effort=effort,
+                sampling=sampling, effort=effort, thinking='on', reasoning_effort=effort,
                 reasoning_budget_tokens=integer(settings, 'Budget', 0, 0, context),
                 strata_hybrid_settings=dict(settings))
 

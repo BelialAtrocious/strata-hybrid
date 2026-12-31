@@ -163,14 +163,15 @@ partial class Manager {
     string Folder(){using(var d=new Forms.FolderBrowserDialog{SelectedPath=root})return d.ShowDialog()==Forms.DialogResult.OK?d.SelectedPath:null;}
     string Browse(string ext){var d=new Microsoft.Win32.OpenFileDialog{Filter=ext+"|*."+ext};return d.ShowDialog(w)==true?d.FileName:null;}
     void UpdateModel(){
-        if(IsGlimmer&&inputs.ContainsKey("GlimmerModel")){
-            string glimmerFile=Value("GlimmerModel");modelName=glimmerFile==""?"Muse-Glimmer":Path.GetFileNameWithoutExtension(glimmerFile);quant="GGUF";
-            Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=glimmerFile;return;
+        if((IsGlimmer&&inputs.ContainsKey("GlimmerModel"))||(IsLlama&&inputs.ContainsKey("LlamaModel"))){
+            string filePath=Value(IsGlimmer?"GlimmerModel":"LlamaModel");
+            modelName=filePath==""?(IsGlimmer?"Muse-Glimmer":"llama.cpp"):Path.GetFileNameWithoutExtension(filePath);quant="GGUF";
+            Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=filePath;
+            Text("Quant").ToolTip=Text("ModelTitle").ToolTip=filePath;
+            if(server==null)Text("Summary").Text=Value("BackendKind")+"\n"+modelName;
+            return;
         }
-        if(inputs.ContainsKey("BackendKind")&&IsLlama&&inputs.ContainsKey("LlamaModel")){
-            string llamaFile=Value("LlamaModel");modelName=llamaFile==""?"llama.cpp":Path.GetFileNameWithoutExtension(llamaFile);quant="GGUF";
-            Text("ModelTitle").Text=modelName;Text("Quant").Text=quant;Text("ModelFile").Text=llamaFile;return;
-        }
+        modelName=qwenName;
         if(root==""||!inputs.ContainsKey("Native"))return;
         string native=Value("Native");if(native==""||native.Equals(FileAt("dense40-gsq3xxs.gguf"),StringComparison.OrdinalIgnoreCase)){Identify(root);return;}
         if(!File.Exists(native)){Text("Quant").Text=I18n.Translate("待确认");Text("ModelTitle").Text=modelName+"   /   "+Text("Quant").Text;Text("ModelFile").Text="Native   "+native;return;}
@@ -273,7 +274,9 @@ partial class Manager {
         return result;
     }
     static Settings ReadRun(Obj data){
-        if(V(data,"backend_kind")=="strata-glimmer"||V(data,"arch")=="muse-glimmer"){
+        object kind;
+        string backend=data.TryGetValue("backend_kind",out kind)?Convert.ToString(kind):null;
+        if(backend=="strata-glimmer"||(string.IsNullOrEmpty(backend)&&V(data,"arch")=="muse-glimmer")){
             var saved=Section(data,"strata_hybrid_settings");
             if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));
             var glimmer=new Settings{{"BackendKind","strata-glimmer"}};
@@ -292,9 +295,16 @@ partial class Manager {
             var sampling=Section(data,"sampling");foreach(string key in new[]{"temperature","top_p","top_k","seed"})
                 if(sampling.ContainsKey(key))glimmer[key]=Convert.ToString(sampling[key],System.Globalization.CultureInfo.InvariantCulture);
             var env=Section(data,"env");if(env.ContainsKey("STRATA_GLIMMER_PA_RDNA2"))glimmer["GlimmerRdna2Attention"]=V(env,"STRATA_GLIMMER_PA_RDNA2");
+            int chunk=ga.IndexOf("--prefill-chunk");
+            if(V(env,"GLIMMER_KV_FLASH_FP32")=="1"&&V(env,"GLIMMER_IQ_REPACK")=="0"&&chunk>=0&&chunk+1<ga.Count){
+                bool int8=V(env,"GLIMMER_RDNA2_PREFILL")=="1";
+                if(ga[chunk+1]=="512")glimmer["GlimmerPrefill"]=int8?"int8-512":"fp32-512";
+                if(ga[chunk+1]=="1536"&&int8&&V(env,"GLIMMER_PROMPT_DOT2")=="1")glimmer["GlimmerPrefill"]="dot2-1536";
+            }
+            if(env.ContainsKey("GLIMMER_LONG_PREFILL_DUTY"))glimmer["GlimmerLongPrefillDuty"]=V(env,"GLIMMER_LONG_PREFILL_DUTY");
             return glimmer;
         }
-        if(V(data,"backend_kind")=="llama.cpp"){
+        if(backend=="llama.cpp"){
             var saved=Section(data,"strata_hybrid_settings");
             if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));
             return new Settings{{"BackendKind","llama.cpp"},{"LlamaModel",V(data,"model")},{"LlamaContext",V(data,"context")}};
@@ -332,10 +342,15 @@ partial class Manager {
         }
         return result;
     }
+    const string MissingGlimmer="此配置需要 strata-glimmer。请退出管理器，将同版本附加包解压到管理器所在目录，再重新打开。";
+    void ApplyImported(Settings cfg){
+        if(cfg.ContainsKey("BackendKind")&&cfg["BackendKind"]=="strata-glimmer"&&!((ComboBox)inputs["BackendKind"]).Items.Contains("strata-glimmer"))
+            throw new Exception(MissingGlimmer);
+        Apply(cfg);if(cfg.ContainsKey("Model"))Box("Model").Text=cfg["Model"];SelectPage(0);Message("已载入配置，保存后生效。");
+    }
     void ImportConfig(){
         string file=Browse("json");if(file==null)return;
-        var cfg=ReadConfig(file);
-        Apply(cfg);if(cfg.ContainsKey("Model"))Box("Model").Text=cfg["Model"];SelectPage(0);Message("已载入配置，保存后生效。");
+        ApplyImported(ReadConfig(file));
     }
     void ExportConfig(){
         var d=new Microsoft.Win32.SaveFileDialog{Filter=I18n.Translate("管理器配置|*.json|后端运行配置|*.json"),FileName="strata-hybrid.json"};
