@@ -1,5 +1,5 @@
 {
-  "Glimmer 独立引擎，仅支持 Muse-Glimmer；使用专用 DFlash2 和视觉模型，不应用 QWEN4 预设。": "Independent Glimmer engine for Muse-Glimmer only. Uses its matching DFlash2 and vision models, not QWEN4 presets.",
+  "原生 Muse-Glimmer：后缀预测默认 auto，无需草稿模型。使用 dot2-1536 时请关闭草稿。": "Native Muse-Glimmer: suffix prediction defaults to auto and needs no draft model. Keep drafting off for dot2-1536.",
   "选择 Muse-Glimmer GGUF 及可选的草稿、视觉文件。": "Select a Muse-Glimmer GGUF and optional matching draft and vision files.",
   "Glimmer 不使用 QWEN4 的 Pack、PLE/MTP 目录或 rocBLAS 标定。": "Glimmer does not use QWEN4 Pack, PLE/MTP folders or rocBLAS calibration.",
   "Glimmer 配置检查通过；真实推理兼容性由加载模型时确认。": "Glimmer configuration checked. Actual inference compatibility is checked on model load.",
@@ -26,7 +26,7 @@
   "旧版 dot2 解码 · 已停用": "Legacy dot2 decode · disabled",
   "预填充 · 双 q8 / ≤128K": "Prefill · both q8 / ≤128K",
   "长提示占空比 % · dot2": "Long prefill duty % · dot2",
-  "dot2 处理超过 8192 个未缓存文本 token 时，默认以 30% 占空比分段暂停，首个 token 需要更长时间。100 表示不暂停。此选项不监测温度，请留意显卡热点，过热时停止服务。": "Above 8192 uncached text tokens, dot2 defaults to a 30% duty cycle with short pauses. This increases time to first token. Set 100 for no pauses. Check the GPU hotspot yourself and stop the service if it overheats.",
+  "dot2 固定档在未缓存文本超过 8192 token 后生效，默认 30%，100% 不暂停。auto 从 513 token 起只读 Afterburner 热点，读数无效时按 30% 运行。会话缓存设为 2048 MiB 可在内存中复用文本前缀，设为 0 关闭额外缓存。": "Fixed dot2 pacing starts above 8192 uncached tokens. The default is 30%. Use 100% for no pauses. From 513 tokens, auto reads the Afterburner hotspot and falls back to 30% without valid readings. Set slot cache to 2048 MiB for text prefix reuse in RAM or 0 to disable the extra cache.",
   "MTP 需要兼容的预测头；DFlash/EAGLE 需要匹配的草稿模型。Muse-Glimmer 使用 GPU 和 q8_0 KV 时请选择 none，已禁用 DFlash2。上下文为所有并发槽位的总预算。": "MTP needs compatible prediction heads; DFlash/EAGLE need matching drafts. For Muse-Glimmer with GPU and q8_0 KV, select none. DFlash2 is blocked in this configuration. Context is shared across parallel slots.",
   "草稿和视觉默认关闭，开启时需指定匹配的文件。测试 dot2-1536 时，请将两项 KV 设为 q8_0，上下文设为 131072 或更小，关闭草稿，CPU FFN 设为 auto 或 0。": "Drafting and vision are off by default and need matching files when enabled. For dot2-1536, set both KV types to q8_0 and context to 131072 or less, turn drafting off, and set CPU FFN to auto or 0.",
   "后端运行配置": "Backend run configuration",

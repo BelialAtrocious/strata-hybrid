@@ -1,5 +1,5 @@
 ; Compile only from a clean, expanded release ZIP.
-#define Version "1.6.0-preview.3"
+#define Version "1.6.0-preview.4"
 #define Exe "strata-hybrid.exe"
 [Setup]
 AppId=BelialAtrocious.strata-hybrid.preview

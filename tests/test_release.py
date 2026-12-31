@@ -75,15 +75,28 @@ class ReleaseTests(unittest.TestCase):
                       "GlimmerModel", "GlimmerDraftModel", "GlimmerProjector"):
             self.assertEqual(release.DEFAULT_SETTINGS[name], "")
 
+    def test_release_versions_and_native_suffix_defaults(self):
+        self.assertIn('#define Version "'+release.VERSION+'"',(release.src/'installer.iss').read_text('utf8'))
+        self.assertIn('strata-hybrid　'+release.VERSION+'<',(release.src/'Main.xaml').read_text('utf8'))
+        self.assertEqual(release.DEFAULT_SETTINGS['GlimmerDrafting'],'off')
+        self.assertEqual(release.DEFAULT_SETTINGS['GlimmerSuffix'],'auto')
+        self.assertEqual(release.DEFAULT_SETTINGS['GlimmerSlotCache'],'0')
+        self.assertEqual(release.DEFAULT_SETTINGS['GlimmerLongPrefillDuty'],'30')
+
     def glimmer_metadata(self,hashes):
         provenance=runpy.run_path(str(release.src/'glimmer_provenance.py'))
-        return dict(repository='Niko1221/Strata',commit=provenance['COMMIT'],patches=provenance['release_patches'](),
+        return dict(repository='Niko1221/Strata',commit=provenance['COMMIT'],patches=provenance['release_patches'](prefix_pacing=True),
                     hip_bundles=dict(sha256=hashes['strata-glimmer.exe'],all_bundles_have_all_archs=True))
 
     def test_glimmer_preview_requires_exact_build_metadata(self):
         hashes={'strata-glimmer.exe':hashlib.sha256(b'engine').hexdigest()}
         info=dict(self.glimmer_metadata(hashes),files=hashes)
         release.verify_glimmer_release(info)
+        extended=info['patches']
+        self.assertEqual(len(extended),8)
+        self.assertEqual(extended[-1]['name'],'0009-glimmer-hip-prefix-pacing.patch')
+        for entries in (extended[1:],extended[::-1],extended+[extended[-1]],extended[:-1]+[dict(extended[-1],sha256='bad')]):
+            with self.assertRaises(ValueError):release.verify_glimmer_release(dict(info,patches=entries))
         for edit in [dict(commit='old'),dict(patches=info['patches'][:-1]),dict(patches=list(reversed(info['patches']))),
                      dict(hip_bundles={}),dict(files={'strata-glimmer.exe':'wrong'})]:
             with self.subTest(edit=edit), self.assertRaises(ValueError):release.verify_glimmer_release(dict(info,**edit))

@@ -147,6 +147,9 @@ partial class Manager {
             Assert(!m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&m.Value("GlimmerLongPrefillDuty")=="30","Only dot2 uses the long prompt duty cycle");
             m.SetValue("GlimmerPrefill","dot2-1536");
             Assert(m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&!m.inputs["GlimmerRdna2Attention"].IsEnabled,"Independent legacy and dot2 options");
+            m.SetValue("GlimmerLongPrefillDuty","auto");m.SetValue("GlimmerSlotCache","2048");
+            Assert(m.Value("GlimmerLongPrefillDuty")=="auto"&&m.Value("GlimmerSlotCache")=="2048","Adaptive pacing and text cache are selectable");
+            m.SetValue("GlimmerSlotCache","0");
             m.SetValue("GlimmerLongPrefillDuty","50");m.SetValue("GlimmerPrefill","int8-512");
             Assert(!m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&m.Value("GlimmerLongPrefillDuty")=="50","Keep inactive duty choice");
             m.SetValue("GlimmerVision","cpu");m.SetValue("GlimmerDrafting","dflash2");
@@ -177,7 +180,7 @@ partial class Manager {
                 string label=field.GetValue(item) as string;
                 Assert(label==null||label=="Language / 语言"||!Regex.IsMatch(label,@"[\u4e00-\u9fff]"),"Untranslated label: "+label);
             }
-            if(screenshot!=null){
+            if(!string.IsNullOrEmpty(screenshot)){
                 m.SelectPage(1);
                 m.w.Show();m.w.UpdateLayout();
                 CaptureMonitor(m,screenshot);

@@ -39,7 +39,7 @@ partial class Manager {
         Field("GlimmerSlotCache","Glimmer 会话缓存 MiB","0");Field("GlimmerRdna2Attention","旧版 dot2 解码 · 已停用","0","0");
         inputs["GlimmerRdna2Attention"].IsEnabled=false;
         Field("GlimmerPrefill","预填充 · 双 q8 / ≤128K","standard","standard","fp32-512","int8-512","dot2-1536");
-        Field("GlimmerLongPrefillDuty","长提示占空比 % · dot2","30","30","40","50","60","75","100");
+        Field("GlimmerLongPrefillDuty","长提示占空比 % · dot2","30","30","40","50","60","75","100","auto");
         ((ComboBox)inputs["GlimmerPrefill"]).SelectionChanged+=(s,e)=>
             inputs["GlimmerLongPrefillDuty"].IsEnabled=Value("GlimmerPrefill")=="dot2-1536";
         group=null;
@@ -58,7 +58,7 @@ partial class Manager {
             if(inputs.ContainsKey(key))((FrameworkElement)inputs[key].Parent).IsEnabled=IsQwen;
         Text("BackendHint").Text=IsLlama
             ?I18n.Translate("llama.cpp 直接读取原始 GGUF，无需 Pack。API 模型名见 /v1/models。")
-            :IsGlimmer?I18n.Translate("Glimmer 独立引擎，仅支持 Muse-Glimmer；使用专用 DFlash2 和视觉模型，不应用 QWEN4 预设。")
+            :IsGlimmer?I18n.Translate("原生 Muse-Glimmer：后缀预测默认 auto，无需草稿模型。使用 dot2-1536 时请关闭草稿。")
             :I18n.Translate("Strata 用于 QWEN4 MoE；保留 NVFP4、PLE、MTP 与混合专家支持。");
         Btn("Fast").IsEnabled=Btn("Strict").IsEnabled=Btn("Neutral").IsEnabled=IsQwen;
         if(IsQwen&&Value("RdnaPreset")!="auto")foreach(string key in flags.Concat(new[]{"R","DR","MinB"}))((FrameworkElement)inputs[key].Parent).IsEnabled=false;

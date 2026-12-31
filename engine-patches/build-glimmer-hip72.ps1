@@ -12,7 +12,8 @@ param(
     [switch]$PromptInt8,
     [switch]$PromptDot2,
     [switch]$Q8Decode,
-    [switch]$SampledDecode
+    [switch]$SampledDecode,
+    [switch]$PrefixPacing
 )
 $ErrorActionPreference='Stop'
 $HipRoot=$HipRoot.Replace('\','/')
@@ -26,6 +27,7 @@ if($PromptInt8){$verify+='--prompt-int8'}
 if($PromptDot2){$verify+='--prompt-dot2'}
 if($Q8Decode){$verify+='--q8-decode'}
 if($SampledDecode){$verify+='--sampled-decode'}
+if($PrefixPacing){$verify+='--prefix-pacing'}
 & $Python @verify
 if($LASTEXITCODE){throw 'Glimmer source provenance check failed'}
 $env:HIP_PATH=$HipRoot
@@ -37,6 +39,14 @@ $options=@('-G','Ninja','-S',"$SourceDir/engine/src/glimmer",'-B',$BuildDir,'-DC
     '-DCMAKE_HIP_ARCHITECTURES=gfx1030;gfx1031;gfx1032',"-DCMAKE_PREFIX_PATH=$HipRoot",
     "-DCMAKE_CXX_COMPILER=$HipRoot/bin/clang++.exe","-DCMAKE_HIP_COMPILER=$HipRoot/bin/clang++.exe",
     "-DCMAKE_MAKE_PROGRAM=$Ninja")
+if($PrefixPacing){
+    [IO.Directory]::CreateDirectory($BuildDir) | Out-Null
+    $probe=Join-Path $BuildDir 'glimmer_hip_prefix_probe.exe'
+    & "$HipRoot/bin/clang++.exe" -std=c++20 -O2 -UNDEBUG "-I$SourceDir/engine/src/glimmer/hip" (Join-Path $PSScriptRoot '../tests/glimmer_hip_prefix_probe.cpp') -o $probe
+    if($LASTEXITCODE){throw 'Glimmer prefix probe build failed'}
+    & $probe
+    if($LASTEXITCODE){throw 'Glimmer prefix probe failed'}
+}
 & $CMake @options
 if($LASTEXITCODE){throw 'Glimmer HIP configure failed'}
 & $CMake --build $BuildDir --parallel $Jobs --target strata-glimmer glimmer_protocol_tests

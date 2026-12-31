@@ -118,21 +118,31 @@ def check_expert_engine(pack):
         raise ValueError(message('此 Pack 需要带混合专家补丁的 Hybrid 引擎，上游原版 0.1.96 无法读取',
                                  'This pack requires the Hybrid mixed-expert engine; upstream 0.1.96 cannot read it'))
 
-def check_glimmer_profile(backend):
+def check_glimmer_profile(backend, cfg):
     # An older executable can silently ignore the new long-prefill pacing option.
     # Compare to the patch shipped with this manager, including for --check/export.
     import hashlib
-    patch='0008-glimmer-rdna2-sampled-decode.patch'
+    sampled='0008-glimmer-rdna2-sampled-decode.patch'
+    extended='0009-glimmer-hip-prefix-pacing.patch'
+    required=(cfg['env'].get('GLIMMER_LONG_PREFILL_DUTY')=='auto' or
+              cfg['args'][cfg['args'].index('--slot-cache-mib')+1]!='0')
     exe='strata-glimmer.exe'
     local=backend/'glimmer'
     try:
         manifest=json.loads(load(local/'BUILD.json'))
-        expected=hashlib.sha256((backend.parent/'engine-patches'/patch).read_bytes()).hexdigest()
-        if manifest['patches'][-1]=={'name':patch,'sha256':expected}:
+        patches=manifest['patches']
+        if not isinstance(patches,list) or not patches:raise ValueError('Missing patches')
+        use_extension=required or patches[-1].get('name')==extended
+        names=[sampled,extended] if use_extension else [sampled]
+        expected=[dict(name=p,sha256=hashlib.sha256((backend.parent/'engine-patches'/p).read_bytes()).hexdigest()) for p in names]
+        if patches[-len(expected):]==expected:
             with (local/exe).open('rb') as stream:
                 if hashlib.file_digest(stream,'sha256').hexdigest()==manifest['files'][exe]:return
-    except (OSError,ValueError,KeyError,TypeError,IndexError):
+    except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         pass
+    if required:
+        raise ValueError(message('dot2-1536 的 auto 和会话缓存需要带 0009 补丁的匹配引擎。请更新附加包，或选择固定占空比并将会话缓存设为 0。',
+                                 'dot2-1536 auto pacing and slot cache require the matching 0009 add-on. Update it or use a fixed duty and zero slot cache.'))
     raise ValueError(message('dot2-1536 需要匹配的 strata-glimmer 引擎。请重新解压同版本主包与附加包。',
                              'dot2-1536 requires a matching strata-glimmer engine. Extract the same version of both archives again.'))
 
@@ -147,9 +157,10 @@ def prepare(settings,export=None):
             if not (root/'glimmer_support.py').is_file() or not (root/'glimmer/strata-glimmer.exe').is_file():
                 raise ValueError(message('请将同版本 strata-glimmer 附加包解压至管理器所在目录。',
                                          'Extract the matching strata-glimmer add-on next to the manager.'))
-            if settings.get('GlimmerPrefill')=='dot2-1536':check_glimmer_profile(root)
             from glimmer_support import config,run
         cfg=config(root,settings)
+        if backend=='strata-glimmer' and 'GLIMMER_PROMPT_DOT2' in cfg['env']:
+            check_glimmer_profile(root,cfg)
         if export:write(export,json.dumps(cfg,ensure_ascii=False,indent=2))
         elif '--check' in sys.argv:print(json.dumps(cfg,ensure_ascii=False),flush=True)
         else:run(cfg)

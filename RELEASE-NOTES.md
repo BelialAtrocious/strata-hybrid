@@ -1,3 +1,38 @@
+# 1.6.0-preview.4 · 原生 Glimmer 后缀预测与长文本复用
+
+**Windows x64 预发布。** 本次原生 `dot2-1536` 使用 `suffix auto`，无需草稿模型。未合并 DFlash2 实验内核或仅面向 gfx1030 的 FFN 试验。Strata-Qwen 和 llama.cpp 引擎沿用 preview.3。
+
+## 下载和升级
+
+1. 主包二选一：`strata-hybrid-1.6.0-preview.4.zip`（解压到新目录）或 `strata-hybrid-1.6.0-preview.4-Setup-x64.exe`（Preview 目录，未签名）。内含 Strata-Qwen 和 llama.cpp。
+2. **需要原生 Glimmer 时再下载** `strata-glimmer-1.6.0-preview.4.zip`。先停止服务并从托盘退出管理器，将附加包解压到 `strata-hybrid.exe` 旁，合并 `backend` 文件夹，重新启动管理器。升级时请同时更换附加包。安装程序会保留已有设置，卸载不会删除手动添加的引擎。
+3. 通过 `SHA256SUMS-1.6.0-preview.4.txt` 校验上述三个文件。所有包均不含模型。GitHub 的 Source code 压缩包只含源码。
+
+## 使用原生后缀预测
+
+- 选择 `strata-glimmer`，指定 Muse-Glimmer GGUF。全局和滑窗 KV 均设为 `q8_0`，上下文不超过 `131072`，CPU FFN `auto` 或 `0`，预填充 `dot2-1536`，Glimmer 投机解码 `off`，`Suffix lookahead` 选 `auto`。选择此档且旧配置中启用了 DFlash2 时，启动器会提示关闭草稿，避免预填充自动降至 `int8-512`。
+- **多轮对话**：将「Glimmer 会话缓存 MiB」设为 `2048`，允许在系统内存中保存文本前缀和滑窗检查点。单卡单槽，可用内存不足时会缩减或停用。默认 `0` 仍可复用当前连续前缀。重启服务后缓存失效。
+- **长提示**：固定档默认 `30`，超过 8192 个未缓存文本 token 后分段暂停。RX 6800 可手动选择 `auto`，从 513 个未缓存文本 token 起只读 MSI Afterburner 热点。读数无效或过期时该请求按 30% 运行。不会更改风扇、频率或功耗设置。请自行监测散热，温度异常时停止服务。
+
+## RX 6800 实测
+
+Muse-Glimmer IQ3_XXS，131072 上下文，双 Q8，主机输入嵌入，`dot2-1536`、`suffix auto`、自动调速、2048 MiB 会话缓存。`low`、温度 0.25、top_p 0.95、top_k 20、seed 42。首 token 含思考，排除模型加载。
+
+| 文本请求 | 命中 / 输入 token | 首 token |
+| --- | ---: | ---: |
+| 126K 合成检索，首次 | 0 / 126403 | 508.792 s |
+| 原样重发 | 126402 / 126403 | 0.273 s |
+| 切到算术题后返回原文 | 126402 / 126403 | 0.377 s |
+| 仅改末尾 | 126378 / 126401 | 0.991 s |
+
+同一轮的三次原文回答一致。另一次冷请求为 536.594 秒。独立的 SVG 任务输入 7284、输出 2311 token，首 token 16.339 秒，解码 44.20 token/s。复用要求前缀一致且缓存可恢复；首次读取新文本仍需完整计算。详见[实测条件与复测命令](THREE-ENGINES.md)。
+
+**验证范围**：三架构 HIP 7.2 构建，实机仅 RX 6800 / gfx1030 文本推理。gfx1031、gfx1032 和图像理解未实测。llama.cpp 的 Muse-Glimmer GPU Q8 路径仍有 HIP 超时风险。发生卡顿或 HIP 错误时请停止推理、保存日志，避免反复重试。
+
+**English:** Install the portable ZIP or the installer, then extract the matching optional `strata-glimmer` ZIP next to the manager. The native `dot2-1536` profile uses suffix prediction with drafting off. Patch 0009 adds optional in-memory text snapshots, sliding-window checkpoints and adaptive prefill pacing. Only RX 6800 has been tested. See [the guide](USER-GUIDE.md).
+
+---
+
 # 1.6.0-preview.3 · 预发布 / Prerelease
 
 ## 选择下载文件

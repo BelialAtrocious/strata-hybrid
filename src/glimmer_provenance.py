@@ -23,14 +23,23 @@ SAMPLED_PATCH = PATCH.with_name('0008-glimmer-rdna2-sampled-decode.patch')
 EMBED_HEADER = 'engine/src/glimmer/hip/glimmer_hip_embed.cuh'
 
 
-def release_patches():
+PREFIX_PATCH = PATCH.with_name('0009-glimmer-hip-prefix-pacing.patch')
+GLIMMER_MAIN = 'engine/src/glimmer/glimmer_main.cpp'
+PREFIX_HEADER = 'engine/src/glimmer/hip/glimmer_hip_prefix.hpp'
+PACING_HEADER = 'engine/src/glimmer/hip/glimmer_hip_pacing.hpp'
+
+
+def release_patches(prefix_pacing=False):
     """Ordered, byte-exact patch list expected by this preview's launcher."""
-    return [dict(name=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in (PATCH, RESERVE_PATCH, PROMPT_PATCH, INT8_PATCH, DOT2_PATCH, DECODE_PATCH, SAMPLED_PATCH)]
+    patches = [PATCH, RESERVE_PATCH, PROMPT_PATCH, INT8_PATCH, DOT2_PATCH, DECODE_PATCH, SAMPLED_PATCH]
+    if prefix_pacing:patches.append(PREFIX_PATCH)
+    return [dict(name=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in patches]
 
 
 def validate_source(source, wave32_repair=False, repack_reserve_repair=False, prompt_gemm=False,
-                    prompt_int8=False, prompt_dot2=False, q8_decode=False, sampled_decode=False):
+                    prompt_int8=False, prompt_dot2=False, q8_decode=False, sampled_decode=False, prefix_pacing=False):
+    if prefix_pacing and not sampled_decode:
+        raise ValueError('--prefix-pacing requires --sampled-decode')
     if sampled_decode and not q8_decode:
         raise ValueError('--sampled-decode requires --q8-decode')
     if q8_decode and not prompt_dot2:
@@ -72,8 +81,11 @@ def validate_source(source, wave32_repair=False, repack_reserve_repair=False, pr
     if sampled_decode:
         paths.append(EMBED_HEADER)
         patches.append(SAMPLED_PATCH)
+    if prefix_pacing:
+        paths.extend([GLIMMER_MAIN, PREFIX_HEADER, PACING_HEADER])
+        patches.append(PREFIX_PATCH)
     # A new header may be staged, or still untracked after `git apply`.
-    new_headers = {INT8_HEADER, EMBED_HEADER}
+    new_headers = {INT8_HEADER, EMBED_HEADER, PREFIX_HEADER, PACING_HEADER}
     extra = untracked.splitlines()
     if (sorted(changed + extra) != sorted(paths) or any(name not in paths for name in staged)
             or any(name not in new_headers for name in extra)):
@@ -113,6 +125,7 @@ if __name__ == '__main__':
     parser.add_argument('--prompt-dot2', action='store_true')
     parser.add_argument('--q8-decode', action='store_true')
     parser.add_argument('--sampled-decode', action='store_true')
+    parser.add_argument('--prefix-pacing', action='store_true')
     args = parser.parse_args()
     validate_source(**vars(args))
     print('Glimmer source provenance check passed')

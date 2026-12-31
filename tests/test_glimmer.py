@@ -18,9 +18,26 @@ import glimmer_support as glimmer
 spec = importlib.util.spec_from_file_location('run_pelican', PROJECT/'tests/run_pelican.py')
 pelican = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pelican)
+spec = importlib.util.spec_from_file_location('prefix_probe', PROJECT/'tests/run_glimmer_prefix.py')
+prefix_probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prefix_probe)
 
 
 class PelicanTests(unittest.TestCase):
+    def test_synthetic_long_request_and_switch_accounting(self):
+        self.assertEqual(prefix_probe.digest(prefix_probe.fixture(169)),
+                         '49e3456ce228e4195f708150fe59cabd9afaa0c3a523adbddd2327449679a75a')
+        def reply(n, hit, text='星舟，红色'):
+            usage=dict(prompt_tokens=n, completion_tokens=2, prompt_tokens_details={'cached_tokens':hit})
+            return text, dict(first_s=.1, answer_s=.2, total_s=.3, usage=usage, finish='stop')
+        ok=[reply(126403,0),reply(126403,126402),reply(151,30,'4'),reply(126403,126402)]
+        with patch('sys.stdout',new_callable=io.StringIO),patch.object(prefix_probe,'stream',side_effect=ok):
+            self.assertEqual(prefix_probe.probe(None,169,True)[-1]['new'],1)
+        for i,bad in enumerate([reply(126403,1),reply(126403,0),reply(151,30,'5'),reply(126403,30)]):
+            with self.subTest(i=i),patch('sys.stdout',new_callable=io.StringIO),\
+                    patch.object(prefix_probe,'stream',side_effect=ok[:i]+[bad]),self.assertRaises(ValueError):
+                prefix_probe.probe(None,169,True)
+
     def test_stream_times_thinking_and_text_separately(self):
         rows = [dict(choices=[dict(delta=dict(role='assistant'))]),
                 dict(choices=[dict(delta=dict(reasoning_content='reasoning'))]),
@@ -142,7 +159,7 @@ class GlimmerTests(unittest.TestCase):
         self.assertEqual(glimmer.config(self.root,dot)['env']['GLIMMER_LONG_PREFILL_DUTY'],'30')
         self.assertEqual(opt['env'],dict(fast['env'],GLIMMER_PROMPT_DOT2='1'))
         self.assertEqual(opt['args'][-2:],['--prefill-chunk','1536'])
-        for duty in ('75','60','50','40','30'):
+        for duty in ('75','60','50','40','30','auto'):
             paced=glimmer.config(self.root,dict(dot,GlimmerLongPrefillDuty=duty))
             self.assertEqual(paced['env'],dict(opt['env'],GLIMMER_LONG_PREFILL_DUTY=duty))
             self.assertEqual(paced['args'],opt['args'])
@@ -150,11 +167,37 @@ class GlimmerTests(unittest.TestCase):
         self.assertEqual(glimmer.config(self.root,dict(settings,GlimmerLongPrefillDuty='40'))['env'],cfg['env'])
         self.assertEqual(glimmer.config(self.root,dict(dot,GlimmerCpuFfn='3'))['env'],fast['env'])
         draft=self.root/'draft.gguf';draft.write_bytes(b'GGUF')
-        self.assertEqual(glimmer.config(self.root,dict(dot,GlimmerDrafting='dflash2',GlimmerDraftModel=str(draft)))['env'],fast['env'])
+        with self.assertRaisesRegex(ValueError,'dot2-1536.*GlimmerDrafting'):
+            glimmer.config(self.root,dict(dot,GlimmerDrafting='dflash2',GlimmerDraftModel=str(draft)))
         for other in (dict(GlimmerContext='262144'),dict(GlimmerKV='fp16'),dict(GlimmerSwaKV='auto'),dict(GlimmerPrefill='standard')):
             for mode in ('fp32-512','int8-512','dot2-1536'):
                 profile=dict(settings,GlimmerPrefill=mode)
                 self.assertEqual(glimmer.config(self.root,dict(profile,**other))['env'],{'STRATA_GLIMMER_PA_RDNA2':'0'})
+
+    def test_native_suffix_profile_never_passes_a_draft(self):
+        cfg=dict(self.settings,GlimmerPrefill='dot2-1536',GlimmerKV='q8_0',GlimmerSwaKV='q8_0',
+                 GlimmerContext='131072',GlimmerSlotCache='2048',GlimmerLongPrefillDuty='auto',
+                 GlimmerDraftModel='old-missing-draft.gguf',Effort='xhigh',top_k='64')
+        c=glimmer.config(self.root,cfg)
+        args=c['args']
+        self.assertNotIn('--draft',args)
+        self.assertEqual(args[args.index('--suffix')+1],'auto')
+        self.assertEqual(args[args.index('--prefill-chunk')+1],'1536')
+        self.assertEqual(c['env']['GLIMMER_LONG_PREFILL_DUTY'],'auto')
+        self.assertEqual(c['reasoning_effort'],'xhigh')
+        self.assertEqual(c['sampling']['top_k'],64)
+
+    def test_host_cache_requires_effective_dot2(self):
+        cfg=dict(self.settings,GlimmerPrefill='dot2-1536',GlimmerKV='q8_0',GlimmerSwaKV='q8_0',
+                 GlimmerContext='131072',GlimmerSlotCache='2048')
+        draft=self.root/'draft.gguf';draft.write_bytes(b'GGUF')
+        for change in [dict(GlimmerPrefill='standard'),dict(GlimmerPrefill='int8-512'),
+                       dict(GlimmerContext='262144'),dict(GlimmerKV='fp16'),dict(GlimmerSwaKV='auto'),
+                       dict(GlimmerDrafting='dflash2',GlimmerDraftModel=str(draft)),dict(GlimmerCpuFfn='1')]:
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,'GlimmerSlotCache'):
+                glimmer.config(self.root,dict(cfg,**change))
+        args=glimmer.config(self.root,cfg)['args']
+        self.assertEqual(args[args.index('--slot-cache-mib')+1],'2048')
 
     def test_actual_muse_levels(self):
         for effort in ('none','low','medium','high','xhigh'):
@@ -203,12 +246,15 @@ class GlimmerTests(unittest.TestCase):
         info=dict(files={exe.name:hashlib.sha256(exe.read_bytes()).hexdigest()},patches=[entry])
         settings=dict(self.settings,BackendKind='strata-glimmer',GlimmerPrefill='dot2-1536',GlimmerKV='q8_0',GlimmerSwaKV='q8_0')
         (backend/'manager.json').write_text(json.dumps(settings),'utf8')
-        def check(ok):
+        def check(ok,duty='30',slots='0'):
+            (backend/'manager.json').write_text(json.dumps(dict(settings,GlimmerLongPrefillDuty=duty,GlimmerSlotCache=slots)),'utf8')
             r=subprocess.run([sys.executable,'-I','-B','-X','utf8',backend/'launch.py','--check'],
                              cwd=self.root,capture_output=True,timeout=20)
             if ok:
                 self.assertEqual(r.returncode,0,r.stderr)
-                self.assertEqual(json.loads(r.stdout)['env']['GLIMMER_LONG_PREFILL_DUTY'],'30')
+                cfg=json.loads(r.stdout)
+                self.assertEqual(cfg['env']['GLIMMER_LONG_PREFILL_DUTY'],duty)
+                self.assertEqual(cfg['args'][cfg['args'].index('--slot-cache-mib')+1],slots)
             else:
                 self.assertNotEqual(r.returncode,0)
                 self.assertIn(b'dot2-1536',r.stderr)
@@ -217,7 +263,15 @@ class GlimmerTests(unittest.TestCase):
         for content in ('{',json.dumps(dict(info,patches=[])),json.dumps(dict(info,patches=[dict(entry,sha256='old')]))):
             manifest.write_text(content,'utf8');check(False)
         manifest.write_text(json.dumps(info),'utf8');check(True)
-        exe.write_bytes(b'old engine');check(False)
+        check(False,'auto');check(False,slots='2048')
+        extension=patchfile.with_name('0009-glimmer-hip-prefix-pacing.patch')
+        extension.write_bytes(b'text cache and pacing')
+        ext=dict(name=extension.name,sha256=hashlib.sha256(extension.read_bytes()).hexdigest())
+        for entries in ([ext],[ext,entry],[entry,dict(ext,sha256='bad')],[entry,ext,ext]):
+            manifest.write_text(json.dumps(dict(info,patches=entries)),'utf8');check(False,'auto','2048')
+        manifest.write_text(json.dumps(dict(info,patches=[entry,ext])),'utf8')
+        check(True);check(True,'auto');check(True,'auto','2048');check(True,'50','2048')
+        exe.write_bytes(b'old engine');check(False);check(False,'auto','2048')
         exe.write_bytes(b'new engine');patchfile.unlink();check(False)
 
     def test_bounded_gguf_metadata_reads(self):
@@ -267,7 +321,8 @@ print('Matched Glimmer API argument routing passed')
         inherited=dict(STRATA_EXP_MODE='8',GLIMMER_TEST='1',LLAMA_ARG_MODEL='wrong.gguf',
                        LLAMA_API_KEY='unwanted-key',MTMD_BACKEND_DEVICE='wrong',ROCBLAS_TENSILE_LIBPATH='wrong',
                        HIP_PATH='wrong',ROCM_PATH='wrong',ROCM_HOME='wrong',PATH='system-path')
-        with patch.dict(os.environ,inherited),patch.object(glimmer.sys,'path',list(sys.path)),patch.object(glimmer.sys,'argv',[]),\
+        # A private mapping also preserves empty native environment values on Windows.
+        with patch.object(os,'environ',dict(os.environ,**inherited)),patch.object(glimmer.sys,'path',list(sys.path)),patch.object(glimmer.sys,'argv',[]),\
                 patch.object(glimmer.socket,'socket') as sock,patch.object(glimmer.runpy,'run_path') as server:
             sock.return_value.__enter__.return_value.connect_ex.return_value=1
             glimmer.run(cfg)
@@ -283,7 +338,7 @@ print('Matched Glimmer API argument routing passed')
 
     def test_occupied_port_does_not_change_environment_or_start_server(self):
         cfg=glimmer.config(self.root,self.settings)
-        with patch.dict(os.environ,{'STRATA_EXP_MODE':'8'}),patch.object(glimmer.socket,'socket') as sock,patch.object(glimmer.runpy,'run_path') as server:
+        with patch.object(os,'environ',dict(os.environ,STRATA_EXP_MODE='8')),patch.object(glimmer.socket,'socket') as sock,patch.object(glimmer.runpy,'run_path') as server:
             sock.return_value.__enter__.return_value.connect_ex.return_value=0
             with self.assertRaisesRegex(OSError,'active listener'):glimmer.run(cfg)
             server.assert_not_called()

@@ -2,31 +2,37 @@
 
 For the independent Glimmer HIP 7.2 backend, use `build-glimmer-hip72.ps1` against pinned Niko1221/Strata `233fe3b3d56092434d36943ce7128b102cda3534`; default builds require unmodified source. The opt-in candidate repair is described below. Do **not** apply `0001-native-mixed-experts.patch`. See `../THREE-ENGINES.md` for integration and untested real-model boundaries.
 
-### Reproduce the optional Glimmer add-on (preview.3)
+### Reproduce the optional Glimmer add-on (preview.4)
 
 Run in an x64 MSVC developer shell from this repository's root. Install Git, Python, CMake, Ninja and HIP SDK 7.2 first. Use a separate, clean checkout of the upstream project. Keep build and import directories outside it. The example expects `..\Strata` to be that checkout; it leaves the current manager and all three installed engines in place.
 
 ```powershell
 $up = (Resolve-Path ..\Strata).Path
-$build = Join-Path (Split-Path $up) 'build-glimmer-preview3'
-$stage = Join-Path (Split-Path $up) 'stage-glimmer-preview3'
+$build = Join-Path (Split-Path $up) 'build-glimmer-preview4'
+$stage = Join-Path (Split-Path $up) 'stage-glimmer-preview4'
 if ((git -C $up status --porcelain) -or $LASTEXITCODE) { throw 'Use a clean Strata checkout' }
 git -C $up checkout --detach 233fe3b3d56092434d36943ce7128b102cda3534
 if ($LASTEXITCODE) { throw 'Pinned revision unavailable' }
-foreach ($n in 2..8) {
+foreach ($n in 2..9) {
     $patch = Get-Item ('.\engine-patches\{0:d4}-glimmer-*.patch' -f $n) -ErrorAction Stop
     # The pinned tree contains a mix of CRLF and LF blobs.
     git -C $up -c core.autocrlf=true apply --whitespace=error $patch.FullName
     if ($LASTEXITCODE) { throw "Cannot apply $patch" }
 }
 .\engine-patches\build-glimmer-hip72.ps1 -SourceDir $up -BuildDir $build `
-    -Wave32Repair -RepackReserveRepair -PromptGemm -PromptInt8 -PromptDot2 -Q8Decode -SampledDecode
+    -Wave32Repair -RepackReserveRepair -PromptGemm -PromptInt8 -PromptDot2 -Q8Decode -SampledDecode -PrefixPacing
 python -I -X utf8 .\src\import_glimmer.py --source $up --binary "$build\strata-glimmer.exe" --target $stage `
-    --wave32-repair --repack-reserve-repair --prompt-gemm --prompt-int8 --prompt-dot2 --q8-decode --sampled-decode
+    --wave32-repair --repack-reserve-repair --prompt-gemm --prompt-int8 --prompt-dot2 --q8-decode --sampled-decode --prefix-pacing
 if ($LASTEXITCODE) { throw 'Glimmer import failed' }
 ```
 
 The switches check the selected patches, in order, against the pinned files. The importer requires a new destination, inspects the HIP bundles, copies the matching terminal and runtime, and writes `BUILD.json`. For a release, `src/release.py` checks the ordered patch hashes, architecture list, executable digest and runtime file hashes. Keep the build log with the artifacts; manifest checks alone cannot prove how a binary was built.
+
+**HIP prefix cache and pacing (0009).** The preview.4 packager requires the full chain through 0009. The build runs `tests/glimmer_hip_prefix_probe.cpp` on the CPU. Use the matching manager, launcher and add-on. The preview.3 add-on ends at 0008 and cannot restore these snapshots or use adaptive pacing. The preview.4 `dot2-1536` profile requires external drafting off. Native suffix prediction defaults to `auto`.
+
+- For `dot2-1536` on one Windows RX 6800, `GlimmerLongPrefillDuty=auto` reads the MSI Afterburner hotspot from 513 uncached text tokens onward. Invalid or stale telemetry selects 30% for the remainder of the prompt. This controls prefill waits only. Keep monitoring the card. Fixed settings retain the 8192-token threshold.
+- `GlimmerSlotCache=2048` gives the process a 2 GiB host-memory budget for text snapshots. It requires static Q8 global and sliding-window KV, one GPU, one slot, no CPU FFN or draft model, and context up to 131072. Insufficient usable host RAM can reduce or disable the cache. Check `[prefix]` in the log. A zero budget disables these extra snapshots. Same-process live prefix reuse is independent.
+- With a fresh server, run `backend\runtime\python.exe -I -X utf8 tests\run_glimmer_prefix.py --switch` for a synthetic ~16K repeat and conversation switch. Add `--long` for the 126403-token native case. For a fresh llama.cpp comparison omit `--switch`. Compare request hashes; chat templates can produce different token counts. First-token timing includes reasoning. The script checks the two facts in the answer and requires exactly one new token on an unchanged native replay.
 
 - `0002` and `0003` repair the Wave32 reduction and protect WDDM headroom. `0004` and `0005` enable optional prompt matrix multiplication, including the upstream INT8 implementation credited in [THIRD-PARTY.md](../THIRD-PARTY.md).
 - `0006` separates Q8 prompt attention from the old, incorrect split decode. `0007` adds FP32 Wave32 decode. `0008` extends it to 1–4 queries, specializes small IQ/K projections, fuses the attention merge, gate and Q8_1 quantization where supported, and limits top-k sorting. Under `dot2-1536`, the CPU sampler can verify one proposed suffix token per round. The second draw requires a matching first sample and room to continue. Drafting, penalties and ZE use their existing paths.

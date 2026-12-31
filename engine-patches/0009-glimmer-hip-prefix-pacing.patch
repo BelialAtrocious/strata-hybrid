@@ -1,0 +1,598 @@
+diff --git a/engine/src/glimmer/hip/glimmer_hip_engine.cu b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+--- a/engine/src/glimmer/hip/glimmer_hip_engine.cu
++++ b/engine/src/glimmer/hip/glimmer_hip_engine.cu
+@@ -11,6 +11,8 @@
+ 
+ #include "glimmer_hip_compat.hpp"
+ #include "glimmer_hip_embed.cuh"
++#include "glimmer_hip_prefix.hpp"
++#include "glimmer_hip_pacing.hpp"
+ #include "glimmer_hip_flash_attn.cuh"
+ #include "glimmer_hip_kernels.cuh"
+ #include "glimmer_hip_prompt_attn_rdna2.cuh"
+@@ -1043,6 +1045,60 @@
+         return true;
+     }
+ 
++    // The HIP text cache is private to this engine. Only static single-device
++    // Q8 layouts enter here. Explicit positions, images, cancellation and
++    // errors invalidate the additional state rather than mixing layouts.
++    prefix::Cache text_cache;
++    int last_prefill_duty = 100;
++    double last_prefill_end = 0;
++    size_t prefix_row = 0;
++
++    void copy_snapshot(const prefix::Snapshot& snap, int matched) {
++        auto& w = ws[0];
++        GLIMMER_CUDA_CHECK(cudaSetDevice(0));
++        GLIMMER_CUDA_CHECK(cudaStreamSynchronize(w.stream));
++        prefix::spans(snap, matched, target_sw_win, target_swa_ring_cap, prefix_row, model.cfg.sw_pattern,
++            [&](int l, int v, unsigned char* host, size_t off, size_t size) {
++                int8_t* buf = (v ? w.cache_v8[l] : w.cache_k8[l]) + off;
++                if (matched) GLIMMER_CUDA_CHECK(cudaMemcpy(buf,host,size,cudaMemcpyHostToDevice));
++                else GLIMMER_CUDA_CHECK(cudaMemcpy(host,buf,size,cudaMemcpyDeviceToHost));
++            });
++    }
++
++    void park_text(int end, bool archive, const prefix::Snapshot* protect) {
++        if (end < target_sw_win || (archive && (end != kv_valid_end || kv_corrupted))) return;
++        const int oldest = std::max(static_cast<int>(target_swa_oldest),end-target_swa_ring_cap);
++        const bool saved = text_cache.store(archive ? &cached_prompt : nullptr,end,oldest,protect,
++            probe_host_ram_budget().usable_budget_bytes,[&](const prefix::Snapshot& snap) { copy_snapshot(snap,0); });
++        if (archive && saved) std::fprintf(stderr,"[prefix] saved %d tokens, host cache %.1f MiB\n",
++                                            end, double(text_cache.bytes())/prefix::MiB);
++    }
++
++    int resume_text(const std::vector<int32_t>& ids, int matched) {
++        const int raw = match_target_prefix_raw(cached_prompt,ids,!kv_corrupted,nullptr);
++        const bool checkpoint = !matched && can_restore_swa_checkpoint(raw);
++        if (checkpoint) matched = raw;
++        const auto best = text_cache.best(ids,raw,matched);
++        // Stash live KV before any restore can overwrite it. Partial rewrites
++        // are parked only for substantial branches; appends incur no copy.
++        if (kv_valid_end >= target_sw_win && (raw==0 || kv_valid_end-raw>target_sw_win ||
++            (best.source && best.source->tokens))) park_text(kv_valid_end,true,best.source);
++        if (best.source) {
++            copy_snapshot(*best.source,best.n);
++            target_swa_oldest = std::max(0,best.n+1-target_sw_win);
++            kv_valid_end = best.n;
++            matched = best.n;
++            std::fprintf(stderr,"[prefix] restored %d tokens from %s\n",matched,
++                         best.source->tokens ? "host conversation" : "SWA checkpoint");
++        } else if (checkpoint && !restore_swa_checkpoint_for(raw)) matched=0;
++        // A parked conversation can diverge before the restored position.
++        // Only the exact common part still shares local checkpoints.
++        const int through = std::min(raw,matched);
++        text_cache.keep_live(through);
++        for (auto& ck : swa_ckpt) if (ck.range.anchor_pos>through) ck.clear();
++        return matched;
++    }
++
+     // Dual-GPU synchronization & staging
+     PinnedBuf<float> h_stage_res;
+     bool p2p_ok = false;
+@@ -1087,6 +1143,7 @@
+     };
+ 
+     void invalidate_cache() {
++        text_cache.clear();
+         cached_prompt.clear();
+         clear_swa_checkpoints();
+         target_swa_oldest = 0;
+@@ -2064,6 +2121,18 @@
+         repack_iq_weights_on_gpu();
+ 
+         // 11. Populate EngineRuntimeInfo diagnostic summary.
++        if (opts.slot_cache_mib>0) {
++            if (model.num_gpus==1 && parallel_slots==1 && !elastic && !paged_batch_active && !model.df_cfg.enabled &&
++                !has_cpu_ffn && use_prompt_dot2 && ws[0].pa_scratch && max_ctx<=131072 && target_swa_ring_cap>0 &&
++                target_sw_win>1 && target_swa_ring_cap>=target_sw_win &&
++                cfg.sw_pattern.size()==static_cast<size_t>(cfg.n_layers) && global_kv_mode==KvMode::Q8_0 && swa_kv_mode==KvMode::Q8_0) {
++                prefix_row=kv_row_bytes_for_mode(global_kv_mode,cfg.n_kv,cfg.head_dim);
++                text_cache.init(opts.slot_cache_mib,probe_host_ram_budget().usable_budget_bytes,n_global_layers,
++                                cfg.n_layers-n_global_layers,target_sw_win,prefix_row);
++            }
++            rt_info.slot_cache_mib=static_cast<int>(text_cache.capacity()/prefix::MiB);
++            std::fprintf(stderr,"[prefix] HIP text host cache %d MiB (requested %d MiB)\n",rt_info.slot_cache_mib,opts.slot_cache_mib);
++        }
+         rt_info.arch_class = glimmer_arch_name(plan.arch);
+         rt_info.global_kv_name = kv_mode_name(global_kv_mode);
+         rt_info.swa_kv_name = kv_mode_name(swa_kv_mode);
+@@ -3154,7 +3223,7 @@
+ 
+     // ---- Solo Forward Pass ----
+ 
+-    void forward_target_body(int T, LogitMode logit_mode, bool capture_taps, int prefill_duty = 100) {
++    void forward_target_body(int T, LogitMode logit_mode, bool capture_taps, int prefill_duty = 100, pacing::Pacer* pacer = nullptr) {
+         const auto& cfg = model.cfg;
+         const int H = cfg.n_embd;
+         const int q_dim = cfg.n_head * cfg.head_dim;
+@@ -3403,10 +3472,13 @@
+                 }
+                 ++tap_idx;
+             }
+-            if (prefill_duty < 100 && ((l + 1) % 2 == 0 || last_layer)) {
++            if (prefill_duty < 100 && (pacer || (l + 1) % 2 == 0 || last_layer)) {
+                 GLIMMER_CUDA_CHECK(cudaStreamSynchronize(w.stream));
+-                const double pause_s = (now_sec() - segment_start) * (100 - prefill_duty) / prefill_duty;
+-                std::this_thread::sleep_for(std::chrono::duration<double>(pause_s));
++                if (pacer) pacer->segment(segment_start);
++                else {
++                    const double pause_s = (now_sec() - segment_start) * (100 - prefill_duty) / prefill_duty;
++                    std::this_thread::sleep_for(std::chrono::duration<double>(pause_s));
++                }
+                 segment_start = now_sec();
+             }
+         }
+@@ -3445,7 +3517,7 @@
+     }
+ 
+     void forward_target(const int32_t* token_ids, int T, int pos0,
+-                        LogitMode logit_mode, bool capture_taps, int prefill_duty = 100) {
++                        LogitMode logit_mode, bool capture_taps, int prefill_duty = 100, pacing::Pacer* pacer = nullptr) {
+         if (paged_batch_active) {
+             if (batch_active_count_impl() > 0) {
+                 throw std::runtime_error("Cannot run solo forward_target while batch slots are active");
+@@ -3497,7 +3569,7 @@
+                     d_emb_table, model.tok_embd.qtype, ws[0].d_tok_ids, ws[0].res,
+                     T, H, model.cfg.vocab_size, ws[0].stream, /*rms_norm=*/true, model.cfg.rms_eps);
+             }
+-            forward_target_body(T, logit_mode, capture_taps, prefill_duty);
++            forward_target_body(T, logit_mode, capture_taps, prefill_duty, pacer);
+         };
+ 
+         // Per-width CUDA Graphs for W in {1, 2, 4, 8, 16, 32, 64} (single GPU, no CPU FFN split, not profiling).
+@@ -5093,6 +5165,8 @@
+         throw std::runtime_error("Cannot run solo prefill_tokens while batch slots are active");
+     }
+     Impl::CacheInvalidateGuard inv_guard(impl_.get());
++    impl_->text_cache.clear();
++    impl_->clear_swa_checkpoints();
+     impl_->cached_prompt.clear();
+     if (pos0 == 0) {
+         impl_->release_solo_paged_slot0();
+@@ -5156,6 +5230,8 @@
+         throw std::runtime_error("Cannot run solo ingest_embeddings while batch slots are active");
+     }
+     Impl::CacheInvalidateGuard inv_guard(impl_.get());
++    impl_->text_cache.clear();
++    impl_->clear_swa_checkpoints();
+     impl_->cached_prompt.clear();
+     if (pos0 == 0) {
+         impl_->release_solo_paged_slot0();
+@@ -5393,12 +5469,17 @@
+     const bool greedy_fast = (opts.temperature <= 0.0f && !pen_on);
+     impl_->ensure_kv_mapped(start_pos + n_prompt + max_tokens + (use_dflash ? impl_->model.df_cfg.block_size : 0));
+ 
++    Impl::CacheInvalidateGuard inv_guard(impl_.get());
++    const bool use_text_cache = impl_->text_cache.capacity() && pos0_override<0 && reuse_prefix && !cache_prefix_override;
++    if (!use_text_cache) impl_->text_cache.clear();
+     int cached = 0;
+     if (pos0_override < 0 && reuse_prefix) {
+         cached = match_target_prefix_ids(
+             impl_->cached_prompt, prompt_ids, !impl_->kv_corrupted, nullptr,
+             impl_->target_sw_win, impl_->active_target_swa_ring_cap(), impl_->target_swa_oldest);
+-        if (cached == 0 && !impl_->kv_corrupted && !impl_->paged_batch_active) {
++        if (use_text_cache && !impl_->kv_corrupted) {
++            cached = impl_->resume_text(prompt_ids,cached);
++        } else if (cached == 0 && !impl_->kv_corrupted && !impl_->paged_batch_active) {
+             const int raw = match_target_prefix_raw(impl_->cached_prompt, prompt_ids, true, nullptr);
+             if (raw > 0 && impl_->restore_swa_checkpoint_for(raw)) {
+                 cached = raw;
+@@ -5437,7 +5518,6 @@
+     const double t_setup_done = now_sec();
+     stats.setup_s = t_setup_done - t_start;
+ 
+-    Impl::CacheInvalidateGuard inv_guard(impl_.get());
+ 
+     // Prefill remaining prompt tokens in chunks of kMaxChunk (always computing logits only on final token!).
+     const bool prof = impl_->prof_rounds;
+@@ -5452,12 +5532,26 @@
+     // Optional pacing of long, uncached text prefill. Respect the existing chunk
+     // size and SWA checkpoint boundaries; this does not inspect or set GPU clocks.
+     int duty = 100;
+-    if (impl_->use_prompt_dot2 && n_prompt - first_new > 8192) {
++    pacing::Pacer pacer;
++    bool adaptive = false;
++    const int uncached = n_prompt - first_new;
++    if (impl_->use_prompt_dot2 && uncached > 512) {
+         if (const char* value = std::getenv("GLIMMER_LONG_PREFILL_DUTY")) {
+-            for (int pct : {30, 40, 50, 60, 75}) if (std::to_string(pct) == value) duty = pct;
+-        }
+-        if (duty < 100) std::fprintf(stderr, "[glimmer] Long prefill duty: %d%% (%d uncached tokens)\n",
+-                                     duty, n_prompt - first_new);
++            if (std::strcmp(value,"auto") == 0) {
++                // Warm consecutive requests share a recent duty cap, never their token state.
++                adaptive = !impl_->paged_batch_active && impl_->model.num_gpus==1 && !impl_->has_cpu_ffn &&
++                           !use_dflash && impl_->ws[0].pa_scratch && chunk_cap>64;
++                if (adaptive) {
++                    duty = 30; // selects per-layer synchronization; pacer computes the actual waits
++                    if (now_sec()-impl_->last_prefill_end<12.0)
++                        pacer.policy.duty = pacer.policy.low = impl_->last_prefill_duty;
++                } else if (uncached>8192) duty = 30;
++            } else if (uncached>8192) {
++                for (int pct : {30, 40, 50, 60, 75}) if (std::to_string(pct) == value) duty = pct;
++            }
++        }
++        if (adaptive) std::fprintf(stderr, "[glimmer] Long prefill duty: auto (%d uncached tokens)\n",uncached);
++        else if (duty < 100) std::fprintf(stderr, "[glimmer] Long prefill duty: %d%% (%d uncached tokens)\n",duty,uncached);
+     }
+     for (int off = first_new; off < n_prompt; off += chunk_cap) {
+         const double chunk_start = duty < 100 ? now_sec() : 0.0;
+@@ -5475,7 +5569,8 @@
+         // configurations retain the between-chunk fallback below.
+         const bool pace_layers = duty < 100 && chunk > 64 && !impl_->paged_batch_active &&
+                                  impl_->model.num_gpus == 1 && !impl_->has_cpu_ffn && !use_dflash;
+-        impl_->forward_target(prompt_ids.data() + off, chunk, pos, lm, need_taps, pace_layers ? duty : 100);
++        impl_->forward_target(prompt_ids.data() + off, chunk, pos, lm, need_taps, pace_layers ? duty : 100,
++                              adaptive && pace_layers ? &pacer : nullptr);
+         if (prof) {
+             cudaSetDevice(impl_->model.num_gpus - 1);
+             cudaStreamSynchronize(impl_->ws[impl_->model.num_gpus - 1].stream);
+@@ -5525,6 +5620,9 @@
+             }
+         }
+ #endif
++        if (use_text_cache && !is_last && impl_->text_cache.want_anchor(pos,n_prompt,impl_->target_swa_ring_cap,chunk_cap)) {
++            impl_->park_text(pos,false,nullptr);
++        }
+         if (!is_last && duty < 100 && !pace_layers) {
+ #ifndef _WIN32
+             GLIMMER_CUDA_CHECK(cudaStreamSynchronize(impl_->ws[0].stream));
+@@ -5532,6 +5630,11 @@
+             const double pause_s = (now_sec() - chunk_start) * (100 - duty) / duty;
+             std::this_thread::sleep_for(std::chrono::duration<double>(pause_s));
+         }
++    }
++    if (adaptive) {
++        pacer.summary();
++        impl_->last_prefill_end = now_sec();
++        impl_->last_prefill_duty = pacer.policy.duty;
+     }
+     if (cached == 0 && start_pos == 0) impl_->kv_corrupted = false;
+     // #11615: Capture host-RAM SWA tail checkpoints at prompt end (before generation can overwrite the SWA ring).
+diff --git a/engine/src/glimmer/glimmer_main.cpp b/engine/src/glimmer/glimmer_main.cpp
+--- a/engine/src/glimmer/glimmer_main.cpp
++++ b/engine/src/glimmer/glimmer_main.cpp
+@@ -1792,11 +1792,11 @@
+         if (bench_batch > 0 && opts.parallel_slots < bench_batch) {
+             opts.parallel_slots = bench_batch;
+         }
+-#if defined(__HIP_PLATFORM_AMD__) || defined(STRATA_GLIMMER_HIP) || defined(STRATA_GLIMMER_SYCL) || defined(STRATA_GLIMMER_METAL)
++#if defined(STRATA_GLIMMER_SYCL) || defined(STRATA_GLIMMER_METAL)
+         if (opts.slot_cache_mib > 0) {
+             std::fprintf(stderr,
+                          "[glimmer] note: --slot-cache-mib %d requested, but host RAM slot cache is currently "
+-                         "supported on NVIDIA CUDA builds only; running with slot_cache_mib=0\n",
++                         "unavailable for this backend; running with slot_cache_mib=0\n",
+                          opts.slot_cache_mib);
+         }
+ #endif
+diff --git a/engine/src/glimmer/hip/glimmer_hip_prefix.hpp b/engine/src/glimmer/hip/glimmer_hip_prefix.hpp
+new file mode 100644
+--- /dev/null
++++ b/engine/src/glimmer/hip/glimmer_hip_prefix.hpp
+@@ -0,0 +1,169 @@
++#pragma once
++// In-process snapshots for one model instance, one HIP device, static Q8 KV.
++// Archive entries own a complete prefix. Anchors depend on the live global
++// KV and are pruned on every branch change. All storage is pageable host RAM.
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++#include <list>
++#include <memory>
++#include <utility>
++#include <vector>
++
++namespace strata::glimmer::prefix {
++using Ids = std::vector<int32_t>;
++constexpr size_t MiB = 1024u*1024u;
++
++struct Snapshot {
++    int end = 0;
++    int oldest = 0;
++    size_t charge = 0;
++    std::unique_ptr<int32_t[]> tokens; // absent for live-only SWA anchors
++    std::unique_ptr<unsigned char[]> data;
++
++    int match(const Ids& next, int window, int live) const noexcept {
++        if (next.size() < 2 || !data) return 0;
++        const int limit = std::min(end,static_cast<int>(next.size()-1));
++        int n = 0;
++        if (tokens) {
++            while (n<limit && next[n]==tokens[n]) ++n;
++        } else n = std::min(live,limit);
++        return n>0 && std::max(0,n+1-window)>=oldest ? n : 0;
++    }
++};
++
++struct Match {
++    int n = 0;
++    Snapshot* source = nullptr;
++};
++
++class Cache {
++    // A conservative per-entry allowance for list and allocator metadata.
++    static constexpr size_t overhead = sizeof(Snapshot)+256;
++    size_t limit = 0, used = 0, anchor_bytes = 0;
++    int gl = 0, sw = 0, window = 0;
++    size_t row = 0;
++    std::list<Snapshot> entries;
++    using Iter = std::list<Snapshot>::iterator;
++
++    Iter remove(Iter i) {
++        used -= i->charge;
++        if (!i->tokens) anchor_bytes -= i->charge;
++        return entries.erase(i);
++    }
++public:
++    void init(int requested_mib, uint64_t available, int global_layers, int sliding_layers,
++              int win, size_t row_bytes) {
++        clear(); limit = 0;
++        if (requested_mib<=0 || available<8ull*1024*MiB || global_layers<=0 || sliding_layers<=0 ||
++            win<=1 || !row_bytes) return;
++        limit = std::min<size_t>(std::min(requested_mib,16384),available/(2*MiB))*MiB;
++        gl=global_layers;sw=sliding_layers;window=win;row=row_bytes;
++    }
++    size_t capacity() const noexcept { return limit; }
++    size_t bytes() const noexcept { return used; }
++    void clear() { entries.clear(); used=anchor_bytes=0; }
++    void keep_live(int through) {
++        for (auto it=entries.begin(); it!=entries.end();) {
++            if (!it->tokens && it->end>through) it=remove(it);
++            else ++it;
++        }
++    }
++    bool want_anchor(int pos, int total, int ring, int chunk) const noexcept {
++        if (limit<256*MiB || pos<window || chunk<=0 || ring<window ||
++            pos>=total || total-pos<=ring-window) return false;
++        const size_t unit = overhead+2*row*size_t(sw)*ring;
++        const size_t budget = std::min(limit/2,limit-(used-anchor_bytes));
++        if (budget<unit || anchor_bytes>budget-unit) return false;
++        const int slots = static_cast<int>(std::min<size_t>(budget/unit,128));
++        // Start with the system/tool preamble, then evenly space the remaining
++        // anchors. When possible cover every chunk, including edits inside a chunk.
++        int newest = 0, count = 0;
++        for (const auto& e:entries) if (!e.tokens) {
++            newest = std::max(newest,e.end);
++            ++count;
++        }
++        if (count>=slots || pos<=newest) return false;
++        if (!count || (count==1 && slots>=3 && newest<7680 && pos>=7680)) return true;
++        const int spacing = std::max(1,(total-(ring-window)-newest-1)/chunk);
++        return pos-newest >= chunk*std::max(1,spacing/(slots-count));
++    }
++    Match best(const Ids& ids, int live, int valid) {
++        Match result{valid,nullptr};
++        auto best=entries.end();
++        for (auto it=entries.begin(); it!=entries.end(); ++it) {
++            const int n=it->match(ids,window,live);
++            if (n>result.n && (n>=256 || !it->tokens)) { best=it; result={n,&*it}; }
++        }
++        if (best!=entries.end()) entries.splice(entries.begin(),entries,best);
++        return result;
++    }
++    // Reserve before copying. Protect the selected restore source even when
++    // the budget only fits one long conversation. Never evict a conversation
++    // for a cheap intermediate anchor.
++    template<class Save>
++    bool store(const Ids* ids, int end, int oldest, const Snapshot* protect,
++               uint64_t available, Save save) {
++        if (!limit || end<window || end>131072 || oldest<0 || oldest>end+1-window ||
++            (ids && ids->size()<static_cast<size_t>(end))) return false;
++        const size_t main = ids ? size_t(end)*gl : 0;
++        const size_t data_bytes = 2*row*(main+size_t(end-oldest)*sw);
++        const size_t charge = overhead+data_bytes+(ids ? size_t(end)*sizeof(int32_t) : 0);
++        if (charge>limit || available<charge+2048ull*MiB ||
++            (protect && charge>limit-protect->charge) || (!ids && charge>limit/2)) return false;
++        if (ids) {
++            for (auto it=entries.begin(); it!=entries.end();) {
++                if (it->tokens && &*it!=protect && it->end<=end &&
++                    std::equal(it->tokens.get(),it->tokens.get()+it->end,ids->begin())) it=remove(it);
++                else ++it;
++            }
++        }
++        while (used+charge>limit || (!ids && anchor_bytes+charge>limit/2)) {
++            auto victim=entries.end();
++            for (auto it=entries.begin(); it!=entries.end(); ++it) {
++                if (&*it==protect || (!ids && it->tokens)) continue;
++                if (victim==entries.end() || !it->tokens || victim->tokens) victim=it;
++            }
++            if (victim==entries.end()) return false;
++            remove(victim);
++        }
++        Snapshot s;
++        try {
++            s.end=end;s.oldest=oldest;s.charge=charge;
++            if (ids) {
++                s.tokens.reset(new int32_t[end]);
++                std::copy_n(ids->data(),end,s.tokens.get());
++            }
++            s.data.reset(new unsigned char[data_bytes]);
++            save(s);
++            entries.push_front(std::move(s));
++        } catch (const std::bad_alloc&) { return false; }
++        used+=charge;
++        if (!ids) anchor_bytes+=charge;
++        return true;
++    }
++};
++
++// Snapshots follow the model layer order, K then V, without ring wrap.
++// Replay only committed, matching rows. Each transfer callback is synchronous.
++template<class Copy>
++inline void spans(const Snapshot& s, int matched, int window, int ring, size_t rb,
++                  const std::vector<uint8_t>& pattern, Copy copy) {
++    const int from = matched ? std::max(0,matched+1-window) : s.oldest;
++    const int stop = matched ? matched : s.end;
++    unsigned char* p = s.data.get();
++    for (int l=0; l<static_cast<int>(pattern.size()); ++l) {
++        const bool local = pattern[l]!=0;
++        if (!local && !s.tokens) continue;
++        const int offset = local ? from%ring : 0;
++        const int rows = local ? stop-from : stop;
++        const int first = local ? std::min(rows,ring-offset) : rows;
++        for (int v=0; v<2; ++v) {
++            unsigned char* h = p+(local ? size_t(from-s.oldest)*rb : 0);
++            if (first>0) copy(l,v,h,size_t(offset)*rb,size_t(first)*rb);
++            if (first<rows) copy(l,v,h+size_t(first)*rb,0,size_t(rows-first)*rb);
++            p += size_t(local ? s.end-s.oldest : s.end)*rb;
++        }
++    }
++}
++} // namespace strata::glimmer::prefix
+diff --git a/engine/src/glimmer/hip/glimmer_hip_pacing.hpp b/engine/src/glimmer/hip/glimmer_hip_pacing.hpp
+new file mode 100644
+--- /dev/null
++++ b/engine/src/glimmer/hip/glimmer_hip_pacing.hpp
+@@ -0,0 +1,149 @@
++#pragma once
++// Optional Windows RX 6800 prefill pacing. Read only the MSI Afterburner
++// MAHMSharedMemory v2 monitor. No control interface or driver writes.
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <thread>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++namespace strata::glimmer::pacing {
++struct Sample {
++    uint32_t stamp = 0;
++    int hot = 0;
++};
++
++// Refuse ambiguous adapters, unfamiliar layouts and stale samples. The first
++// copy bounds the mapping; check it again before using any variable offset.
++inline uint32_t field(const unsigned char* p) {
++    uint32_t value;
++    std::memcpy(&value, p, sizeof(value));
++    return value;
++}
++
++inline size_t monitor_size(const unsigned char* p) {
++    if (field(p) != 0x4d41484d || field(p+4) != 0x20000 || field(p+24) != 1) return 0;
++    const size_t head = field(p+8), count = field(p+12), stride = field(p+16), gpu = field(p+28);
++    if (head < 32 || head > 1024 || !count || count > 2048 || stride < 1324 || stride > 4096 ||
++        gpu < 260 || gpu > 4096) return 0;
++    return head + count * stride + gpu;
++}
++
++inline Sample parse(const unsigned char* p, size_t bytes, int64_t now) {
++    if (!p || bytes < 32 || bytes > 9*1024*1024) return {};
++    unsigned char header[32];
++    std::memcpy(header,p,sizeof(header));
++    if (monitor_size(header) != bytes) return {};
++    const uint32_t stamp = field(header+20);
++    const int64_t age = now - stamp;
++    if (age < -1 || age > 3) return {};
++    const size_t head = field(header+8), count = field(header+12), stride = field(header+16);
++    constexpr char device[] = "VEN_1002&DEV_73BF&";
++    if (std::memcmp(p+head+count*stride,device,sizeof(device)-1) != 0) return {};
++    for (size_t i=0; i<count; ++i) {
++        const unsigned char* e = p+head+i*stride;
++        if (field(e+1316) != 0 || field(e+1320) != 0xb0) continue;
++        float temperature;
++        std::memcpy(&temperature,e+1300,sizeof(temperature));
++        if (!(temperature >= 5 && temperature <= 135)) return {};
++        return {stamp,static_cast<int>(std::ceil(temperature))};
++    }
++    return {};
++}
++
++inline Sample read_monitor() {
++#ifdef _WIN32
++    const HANDLE h = OpenFileMappingW(FILE_MAP_READ,FALSE,L"MAHMSharedMemory");
++    if (!h) return {};
++    size_t bytes = 0;
++    if (const auto* p = static_cast<const unsigned char*>(MapViewOfFile(h,FILE_MAP_READ,0,0,32))) {
++        unsigned char header[32];
++        std::memcpy(header,p,sizeof(header));
++        bytes = monitor_size(header);
++        UnmapViewOfFile(p);
++    }
++    Sample sample;
++    if (bytes) {
++        if (const auto* p = static_cast<const unsigned char*>(MapViewOfFile(h,FILE_MAP_READ,0,0,bytes))) {
++            sample = parse(p,bytes,static_cast<int64_t>(std::time(nullptr)));
++            UnmapViewOfFile(p);
++        }
++    }
++    CloseHandle(h);
++    return sample;
++#else
++    return {};
++#endif
++}
++
++struct Feedback {
++    int duty = 100, low = 100, peak = 0, cool = 0;
++    uint32_t stamp = 0;
++    bool fallback = false;
++    // One adjustment per fresh sample. A small dead band and a slower
++    // return to full speed after a warm interval. This is a load control,
++    // not a replacement for device thermal protection.
++    double update(Sample s) {
++        if (fallback) return 0;
++        if (!s.stamp || s.stamp < stamp) {
++            fallback = true;
++            low = duty = 30;
++            return 0;
++        }
++        if (s.stamp == stamp) return 0;
++        stamp = s.stamp;
++        peak = std::max(peak,s.hot);
++        cool = s.hot<=91 ? cool+1 : 0;
++        if (s.hot>=103) duty=30;
++        else if (s.hot>=101) duty=std::min(duty-5,51);
++        else if (s.hot>=99) duty=std::min(duty-3,64);
++        else if (s.hot>=97) duty-=1;
++        else if (cool>=4) {
++            duty+=s.hot<85 ? 3 : 1;
++            cool=0;
++        }
++        duty = std::clamp(duty,30,100);
++        low = std::min(low,duty);
++        return s.hot>=104 ? 1.5 : s.hot>=102 ? 0.6 : s.hot>=101 ? 0.2 : 0;
++    }
++};
++
++struct Pacer {
++    Feedback policy;
++    double next_sample = 0, remainder = 0, paused = 0, active = 0;
++    static double seconds() {
++        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    }
++    void segment(double start) {
++        const double now = seconds();
++        const double work = now-start;
++        active += work;
++        double backoff = 0;
++        if (!policy.fallback && now >= next_sample) {
++            next_sample = now + 0.20;
++            backoff = policy.update(read_monitor());
++            if (policy.fallback) std::fprintf(stderr,"[pacing] RX 6800 hotspot unavailable; using 30%% for this prompt.\n");
++        }
++        // Carry timer overshoot across small segments. A hot sample always
++        // gets the full backoff. Do not charge that to later compute time.
++        const double target = work*(100-policy.duty)/policy.duty + remainder;
++        if (target > 0.001 || backoff > 0) {
++            const double begin = seconds();
++            std::this_thread::sleep_for(std::chrono::duration<double>(std::max(target,backoff)));
++            const double took = seconds()-begin;
++            paused += took;
++            remainder = backoff > 0 ? 0 : std::clamp(target-took,-0.02,0.02);
++        } else remainder = target;
++    }
++    void summary() const {
++        std::fprintf(stderr,"[pacing] auto: work=%.3fs pause=%.3fs peak=%dC min_duty=%d%% fallback=%d\n",
++                     active,paused,policy.peak,policy.low,int(policy.fallback));
++    }
++};
++} // namespace strata::glimmer::pacing

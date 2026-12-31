@@ -7,7 +7,7 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import argparse, hashlib, json, os, re, runpy, sys, zipfile
 
-VERSION = "1.6.0-preview.3"
+VERSION = "1.6.0-preview.4"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj / "dist"
@@ -80,7 +80,7 @@ def manifest_paths(engine, files):
 def verify_glimmer_release(info):
     provenance = runpy.run_path(str(src/'glimmer_provenance.py'))
     if (info.get('repository') != 'Niko1221/Strata' or info.get('commit') != provenance['COMMIT']
-            or info.get('patches') != provenance['release_patches']()):
+            or info.get('patches') != provenance['release_patches'](prefix_pacing=True)):
         raise ValueError('Glimmer source or patch list does not match this release')
     bundles = info.get('hip_bundles', {})
     digest = info['files'].get('strata-glimmer.exe')
@@ -172,7 +172,7 @@ def main():
                                 or p.name in ('English.json','opencode.example.json')):
                 add(p, "src/" + p.name)
         for p in (proj / "tests").iterdir():
-            if p.is_file() and p.suffix in (".py", ".cs", ".ps1", ".cu", ".cuh"):
+            if p.is_file() and p.suffix in (".py", ".cs", ".ps1", ".cu", ".cuh", ".cpp"):
                 add(p, "tests/" + p.name)
         z.writestr("backend/manager.json", json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2))
         for item in BACKEND_ITEMS:

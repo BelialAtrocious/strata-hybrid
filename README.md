@@ -1,6 +1,6 @@
 # strata-hybrid
 
-> **1.6.0-preview.3 预发布**：主 ZIP 和安装版提供 Strata-Qwen、llama.cpp。用 llama.cpp 运行 Muse-Glimmer 无需下载附加包。原生 strata-glimmer 单独提供，供性能测试和社区优化。更新了模型识别、OpenCode 思考档位和 RX 6800 的 128K / Q8 KV 配置说明。已拦截已知高风险组合，**HIP 驱动故障的根因仍未确定**。详见[发布说明](RELEASE-NOTES.md)和[引擎说明](THREE-ENGINES.md)。
+> **1.6.0-preview.4 预发布**：[下载主包和可选的原生 Glimmer 附加包](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.4)。原生 `dot2-1536` 使用自动后缀预测，无需草稿模型。新增文本前缀恢复、滑窗检查点和可选的热点自适应预填充。主包仍含 Strata-Qwen 和 llama.cpp。**llama.cpp 的 HIP 超时问题仍未解决。** 详见[发布说明](RELEASE-NOTES.md)和[引擎说明](THREE-ENGINES.md)。
 
 > **1.5.0 正式版：双后端。** Strata 同步 [v0.1.96-rdna2-hotfix](https://github.com/Kickskii/Strata-gfx1031-fork/releases/tag/v0.1.96-rdna2-hotfix)，保留混合专家扩展；新增 **llama.cpp b13791 / HIP SDK 7.2**，直接运行通用稠密或 MoE GGUF。目标架构均为 `gfx1030 / gfx1031 / gfx1032`。1.5.0 发布时只在 RX 6800 上测试过 QWEN4 MoE。各版验证范围见[发布说明](RELEASE-NOTES.md)。
 
@@ -16,7 +16,7 @@
 
 ## 三步使用
 
-1. 从 [Releases](../../releases) 下载 `strata-hybrid-1.6.0-preview.3.zip` 解压至新目录，或使用 `Setup-x64.exe` 安装。若需测试原生引擎，完全退出管理器，将同版本 `strata-glimmer-1.6.0-preview.3.zip` 解压到 `strata-hybrid.exe` 所在目录，合并 `backend` 文件夹，然后重新打开管理器。
+1. 从 [Releases](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.4) 下载 `strata-hybrid-1.6.0-preview.4.zip` 解压至新目录，或使用 `Setup-x64.exe` 安装。若需测试原生引擎，完全退出管理器，将同版本 `strata-glimmer-1.6.0-preview.4.zip` 解压到 `strata-hybrid.exe` 所在目录，合并 `backend` 文件夹，然后重新打开管理器。
 2. 选择**推理后端**：Strata 选择 QWEN4 模型目录，到「工具」页执行一键配置；llama.cpp 或 strata-glimmer 选择匹配的**原始 GGUF 第一片**，无需 Strata 转换或 rocBLAS 标定。三个后端参数独立。测试原生优化时，请在 strata-glimmer 中手动选择 `dot2-1536`，按[配置要求](THREE-ENGINES.md)设置全局和滑窗 KV。
 3. 点击**检查配置**、**启动服务**。API 地址默认为 `http://127.0.0.1:8179/v1`，模型名见 `/v1/models`。在已配置 `strata-hybrid` 的 OpenCode 中，两个 Glimmer 后端均选择 `strata-hybrid/muse-glimmer`，Qwen4 选择 `strata-hybrid/qwen4-35b-a3b`。切换前停止当前服务；切换模型后新建会话，避免沿用旧模型的提示和历史。
 
@@ -66,7 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 
 原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。开发分支还须按 [三引擎说明](THREE-ENGINES.md) 导入 Glimmer。`build.ps1` 同步 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
 
-preview.3 的附加包需要在固定版本 Glimmer 上按顺序应用并核验[当前补丁](THREE-ENGINES.md)。打包脚本会比对构建清单与补丁哈希。也可使用 `release.ps1 -GlimmerRuntime <新导入的glimmer目录> -Manager <单独编译的管理器EXE>`，直接从隔离产物读取，保留现有后端和管理器。
+preview.4 的附加包需要在固定版本 Glimmer 上按顺序应用并核验[补丁 0002 至 0009](engine-patches/README.md)。打包脚本会比对构建清单与补丁哈希。也可使用 `release.ps1 -GlimmerRuntime <新导入的glimmer目录> -Manager <单独编译的管理器EXE>`，直接从隔离产物读取，保留现有后端和管理器。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 

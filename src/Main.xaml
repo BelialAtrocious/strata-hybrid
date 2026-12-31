@@ -100,7 +100,7 @@
          <TextBlock Style="{StaticResource heading}">strata-glimmer · Muse-Glimmer</TextBlock>
          <StackPanel Name="GlimmerPaths"/><UniformGrid Name="GlimmerOptions" Columns="3"/>
          <TextBlock Style="{StaticResource hint}">草稿和视觉默认关闭，开启时需指定匹配的文件。测试 dot2-1536 时，请将两项 KV 设为 q8_0，上下文设为 131072 或更小，关闭草稿，CPU FFN 设为 auto 或 0。</TextBlock>
-         <TextBlock Style="{StaticResource hint}">dot2 处理超过 8192 个未缓存文本 token 时，默认以 30% 占空比分段暂停，首个 token 需要更长时间。100 表示不暂停。此选项不监测温度，请留意显卡热点，过热时停止服务。</TextBlock>
+         <TextBlock Style="{StaticResource hint}">dot2 固定档在未缓存文本超过 8192 token 后生效，默认 30%，100% 不暂停。auto 从 513 token 起只读 Afterburner 热点，读数无效时按 30% 运行。会话缓存设为 2048 MiB 可在内存中复用文本前缀，设为 0 关闭额外缓存。</TextBlock>
         </StackPanel></Border>
        <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
        <Border Name="LoraCard" Style="{StaticResource card}"><StackPanel>
@@ -140,7 +140,7 @@
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">模型与环境</TextBlock><WrapPanel><Button Name="Prepare">准备 GGUF…</Button><Button Name="Venv">创建 .venv</Button><Button Name="Unpack">解包运行库</Button><Button Name="Large">启用大页（管理员）</Button></WrapPanel><TextBlock Name="LargeState" Style="{StaticResource hint}" Margin="0,12,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">设备与性能</TextBlock><WrapPanel><Button Name="Device">检测设备</Button><Button Name="Parity">一致性测试</Button><Button Name="Bench">运行基准测试</Button></WrapPanel><TextBlock Style="{StaticResource hint}" Margin="0,12,0,0">基准测试需要已就绪的服务。测试报告保存在 backend\bin\logs。</TextBlock></StackPanel></Border>
     </StackPanel></ScrollViewer>
-        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.3</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2 · Add-on&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: /v1/models&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
+        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.4</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2 · Add-on&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: /v1/models&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
   </Grid>
  </DockPanel>
 </Window>

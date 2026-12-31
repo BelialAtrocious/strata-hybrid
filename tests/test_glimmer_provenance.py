@@ -23,6 +23,7 @@ class GlimmerProvenanceTests(unittest.TestCase):
         self.engine.write_bytes(b'original reserve policy\n')
         self.wmma = self.engine.with_name('glimmer_hip_wmma.cuh')
         self.wmma.write_bytes(b'original gemm\n')
+        (self.source/provenance.GLIMMER_MAIN).write_bytes(b'original main\n')
         self.attention = self.source/provenance.DOT2_HEADER
         self.attention.write_bytes(b'original attention\n')
         for path in (provenance.DECODE_KERNELS,provenance.DECODE_QUANT):
@@ -58,6 +59,7 @@ class GlimmerProvenanceTests(unittest.TestCase):
                                 cwd=self.root, capture_output=True, timeout=15, encoding='utf8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--sampled-decode', result.stdout)
+        self.assertIn('--prefix-pacing', result.stdout)
 
     def test_default_accepts_only_unmodified(self):
         self.assertEqual(provenance.validate_source(self.source), [])
@@ -126,6 +128,31 @@ class GlimmerProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires --q8-decode'):
             provenance.validate_source(self.source, sampled_decode=True)
 
+    def test_prefix_pacing_requires_sampled_decode(self):
+        with self.assertRaisesRegex(ValueError,'requires --sampled-decode'):
+            provenance.validate_source(self.source,prefix_pacing=True)
+
+    def check_prefix_pacing(self):
+        patchfile=self.root/'prefix.patch'
+        main=provenance.GLIMMER_MAIN
+        headers=[provenance.PREFIX_HEADER,provenance.PACING_HEADER]
+        diff=f'--- a/{main}\n+++ b/{main}\n@@ -1 +1 @@\n-original main\n+main with prefix support\n'
+        for i,path in enumerate(headers):diff+=f'--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+header {i}\n'
+        patchfile.write_text(diff,'utf8')
+        with patch.object(provenance,'PREFIX_PATCH',patchfile):
+            def verify(active=True):return provenance.validate_source(self.source,True,True,True,True,True,True,True,active)
+            with self.assertRaisesRegex(ValueError,'only the exact'):verify()
+            (self.source/main).write_bytes(b'main with prefix support\n')
+            for i,path in enumerate(headers):(self.source/path).write_bytes(f'header {i}\n'.encode())
+            with self.assertRaisesRegex(ValueError,'only the exact'):verify(False)
+            self.assertEqual(verify(),provenance.release_patches(prefix_pacing=True))
+            self.git('add',headers[0]);self.assertEqual(len(verify()),8)
+            (self.source/headers[1]).write_bytes(b'wrong\n')
+            with self.assertRaisesRegex(ValueError,'does not match'):verify()
+            self.git('restore','--staged',headers[0])
+            (self.source/main).write_bytes(b'original main\n')
+            for path in headers:(self.source/path).unlink()
+
     def check_sampled_decode(self):
         patchfile = self.root/'sampled.patch'
         header = self.source/provenance.EMBED_HEADER
@@ -139,6 +166,7 @@ class GlimmerProvenanceTests(unittest.TestCase):
             (self.source/provenance.DECODE_QUANT).write_bytes(b'dual decode\n')
             expected = provenance.release_patches()
             self.assertEqual(len(expected), 7)
+            self.check_prefix_pacing()
             self.assertEqual(verify(), expected)
             self.git('add', provenance.EMBED_HEADER)
             self.assertEqual(verify(), expected)

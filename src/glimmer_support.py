@@ -28,17 +28,22 @@ def config(root, settings):
     if architecture(model) != 'muse-glimmer':raise ValueError('strata-glimmer requires a Muse-Glimmer GGUF, not a Qwen/other model')
     context = integer(settings, 'GlimmerContext', 8192, 4096, 524288)
     kv = choice(settings, 'GlimmerKV', 'auto', ('auto', 'fp16', 'q8_0', 'q5_0', 'q4_0', 'q4_1', 'nvfp4'))
+    slot_mib = integer(settings, 'GlimmerSlotCache', 0, 0, 16384)
     args = ['--model', str(model), '--ctx', str(context), '--gpus', '1', '--parallel', '1', '--kv', kv,
             '--kv-swa', choice(settings, 'GlimmerSwaKV', 'auto', ('auto', 'fp16', 'q8_0')),
             '--draft-k', choice(settings, 'GlimmerDraftK', '7', ('4', '7', '8', '15')),
             '--host-selector', choice(settings, 'GlimmerHostSelector', 'auto', ('auto', '0', '1')),
             '--suffix', choice(settings, 'GlimmerSuffix', 'auto', ('auto', '0', '1')),
-            '--slot-cache-mib', str(integer(settings, 'GlimmerSlotCache', 0, 0, 16384))]
+            '--slot-cache-mib', str(slot_mib)]
     cpu_ffn = settings.get('GlimmerCpuFfn', 'auto')
     if cpu_ffn != 'auto':cpu_ffn = str(integer(settings, 'GlimmerCpuFfn', 'auto', 0, 78))
     args += ['--cpu-ffn', cpu_ffn]
     drafting = choice(settings, 'GlimmerDrafting', 'off', ('off', 'dflash2'))
-    if drafting == 'dflash2':args += ['--draft', str(gguf_file(settings.get('GlimmerDraftModel', ''), 'matching DFlash2 draft'))]
+    if drafting == 'dflash2':
+        if settings.get('GlimmerPrefill') == 'dot2-1536':
+            raise ValueError('dot2-1536 uses native suffix prediction. Set GlimmerDrafting to off. '
+                             'DFlash2 cannot be used with dot2-1536 or GlimmerSlotCache.')
+        args += ['--draft', str(gguf_file(settings.get('GlimmerDraftModel', ''), 'matching DFlash2 draft'))]
     vision = choice(settings, 'GlimmerVision', 'off', ('off', 'auto', 'cpu', 'gpu'))
     if vision != 'off':
         args += ['--mmproj', str(gguf_file(settings.get('GlimmerProjector', ''), 'Muse-Glimmer projector')), '--vision-mode', vision]
@@ -53,8 +58,8 @@ def config(root, settings):
     # The FP32 tiled prefill kernel is independent of the broken dot2 PA path.
     # Keep a bounded scratch allocation and the smaller DFlash2 history ring.
     prefill = choice(settings, 'GlimmerPrefill', 'standard', ('standard', 'fp32-512', 'int8-512', 'dot2-1536'))
-    if prefill == 'dot2-1536' and (drafting != 'off' or cpu_ffn not in ('0','auto')):
-        print('[glimmer] dot2-1536 requires no draft and GPU FFN; falling back to int8-512.', file=sys.stderr, flush=True)
+    if prefill == 'dot2-1536' and cpu_ffn not in ('0','auto'):
+        print('[glimmer] dot2-1536 requires GPU FFN; falling back to int8-512.', file=sys.stderr, flush=True)
         prefill = 'int8-512'
     if prefill != 'standard':
         if context <= 131072 and kv == 'q8_0' and settings.get('GlimmerSwaKV') == 'q8_0':
@@ -64,10 +69,13 @@ def config(root, settings):
             if prefill in ('int8-512','dot2-1536'):env['GLIMMER_RDNA2_PREFILL'] = '1'
             if prefill == 'dot2-1536':
                 env['GLIMMER_PROMPT_DOT2'] = '1'
-                duty = choice(settings, 'GlimmerLongPrefillDuty', '30', ('100', '75', '60', '50', '40', '30'))
+                duty = choice(settings, 'GlimmerLongPrefillDuty', '30', ('100', '75', '60', '50', '40', '30', 'auto'))
                 if duty != '100':env['GLIMMER_LONG_PREFILL_DUTY'] = duty
         else:
             print(f'[glimmer] {prefill} requires q8_0 global + SWA KV and context <= 131072; using standard prefill.', file=sys.stderr, flush=True)
+    if slot_mib and 'GLIMMER_PROMPT_DOT2' not in env:
+        raise ValueError('GlimmerSlotCache requires dot2-1536, both KV types q8_0, context <= 131072, '
+                         'drafting off and CPU FFN auto or 0. Set GlimmerSlotCache to 0 to disable it.')
     sampling = {}
     for key, default, low, high in [('temperature', 1, 0, 2), ('top_p', .95, .001, 1), ('top_k', 20, 1, 64)]:
         value = float(settings.get(key, default))

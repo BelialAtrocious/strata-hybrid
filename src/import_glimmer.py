@@ -15,9 +15,9 @@ from glimmer_provenance import COMMIT, validate_source
 
 
 def stage(source, binary, hip, target, wave32_repair=False, repack_reserve_repair=False, prompt_gemm=False,
-          prompt_int8=False, prompt_dot2=False, q8_decode=False, sampled_decode=False):
+          prompt_int8=False, prompt_dot2=False, q8_decode=False, sampled_decode=False, prefix_pacing=False):
     if target.exists():raise FileExistsError(target)
-    patches = validate_source(source, wave32_repair, repack_reserve_repair, prompt_gemm, prompt_int8, prompt_dot2, q8_decode, sampled_decode)
+    patches = validate_source(source, wave32_repair, repack_reserve_repair, prompt_gemm, prompt_int8, prompt_dot2, q8_decode, sampled_decode, prefix_pacing)
     project = Path(__file__).resolve().parents[1]
     inspect = runpy.run_path(str(project/'engine-patches/check-fatbins.py'))['inspect']
     archs = ['gfx1030', 'gfx1031', 'gfx1032']
@@ -58,6 +58,7 @@ if __name__ == '__main__':
     parser.add_argument('--prompt-dot2', action='store_true')
     parser.add_argument('--q8-decode', action='store_true')
     parser.add_argument('--sampled-decode', action='store_true')
+    parser.add_argument('--prefix-pacing', action='store_true')
     args = parser.parse_args()
     stage(args.source, args.binary, args.hip_root, args.target, args.wave32_repair, args.repack_reserve_repair,
-          args.prompt_gemm, args.prompt_int8, args.prompt_dot2, args.q8_decode, args.sampled_decode)
+          args.prompt_gemm, args.prompt_int8, args.prompt_dot2, args.q8_decode, args.sampled_decode, args.prefix_pacing)
