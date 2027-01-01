@@ -1,3 +1,28 @@
+# 1.6.0-preview.5 · Qwen4 外置 DFlash2 与 Glimmer 后缀预测预设
+
+**Windows x64 预发布。** 本版把 preview.4 引擎已有的预测能力接入管理器，新增离线转换、参数校验和预设。三个引擎二进制保持不变。原配置可继续使用，初始默认仍为 Qwen4 MTP 和 Glimmer `standard` / `suffix auto`。
+
+## 下载和升级
+
+1. 主包二选一：`strata-hybrid-1.6.0-preview.5.zip`（解压至新目录）或 `strata-hybrid-1.6.0-preview.5-Setup-x64.exe`（未签名，安装到 Preview 目录，保留已有设置）。两者均含 Strata-Qwen 和 llama.cpp。
+2. 需要原生 Glimmer 时，先停止服务并从托盘退出管理器。将 `strata-glimmer-1.6.0-preview.5.zip` 解压到 `strata-hybrid.exe` 所在目录，合并 `backend` 后重启管理器。升级时请同步更新附加包。卸载主包会保留手动添加的文件。
+3. 用 `SHA256SUMS-1.6.0-preview.5.txt` 核对上述三个文件。模型、外置草稿和个人配置均由用户自行提供。GitHub 的 Source code 压缩包仅含源码。
+
+## 使用新功能
+
+- **Qwen4**：准备主模型后，在「启动配置 → Qwen4 投机解码」选 `DFlash2`，浏览指定 `.pack`，或用「转换 safetensors…」将 [RadixArk 固定版本](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/e2d573467f835d61d460885e34eb2b0fdd52f187) 的 `model.safetensors` 与同目录 `config.json` 离线转换为新文件。默认窗口 `6`、置信度 `0.35`，与 MTP 设置独立。检查不通过时请核对版本或手动切回 MTP。
+- **原生 Glimmer**：选择 `strata-glimmer` 和 Muse-Glimmer GGUF，点击「应用后缀预测预设」。使用 `dot2-1536`、双 `q8_0`、上下文 ≤131072、草稿 `off`、后缀和 CPU FFN `auto`。无需草稿模型。测试新增的 `dot2-512` 时请将 Glimmer 会话缓存设为 `0`。两个 dot2 档均支持长提示占空比。预设保留 `auto` 调速，固定档设为 `30`。
+
+## 验证边界
+
+RX 6800 历史实验中，Glimmer `dot2-512` 在相同的 13546 输入、1024 输出样本上开启后缀后，解码从 37.2 提至 44.5 token/s，请求总时长从 59.55 降至 55.14 秒。Qwen4 SVG 改稿实验中，MTP 与 DFlash2 分别为 151.9 和 179.2 token/s；DFlash2 输出更长，总时长从 76.30 增至 80.60 秒。这些单次对照使用实验引擎，不能代表随包版本或其他任务的速度。未打包实验内核。详见[配置和实测条件](THREE-ENGINES.md)。
+
+发布构建覆盖 `gfx1030 / gfx1031 / gfx1032`，实机记录仅限 RX 6800。**llama.cpp 的 Muse-Glimmer GPU Q8 路径仍有 HIP 超时风险。** 长提示请监测散热，遇到卡顿或 HIP 错误请停止服务并保留日志。
+
+**English:** Choose the portable ZIP or the unsigned installer. Qwen4 now offers external DFlash2 with offline conversion and independent settings. For native Muse-Glimmer, extract the matching optional add-on beside the manager and click **Apply suffix preset**. Both dot2 profiles require drafting off. Keep slot cache at zero for `dot2-512`. Weights are excluded. The engines and defaults are unchanged from preview.4. Historical RX 6800 experiments used separate builds; speed varies by task. The llama.cpp Muse-Glimmer GPU Q8 timeout risk remains. See the [English guide](USER-GUIDE.md) and [中文说明](使用说明.md).
+
+---
+
 # 1.6.0-preview.4 · 原生 Glimmer 后缀预测与长文本复用
 
 **Windows x64 预发布。** 本次原生 `dot2-1536` 使用 `suffix auto`，无需草稿模型。未合并 DFlash2 实验内核或仅面向 gfx1030 的 FFN 试验。Strata-Qwen 和 llama.cpp 引擎沿用 preview.3。

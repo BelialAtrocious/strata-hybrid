@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,76 @@ spec = importlib.util.spec_from_file_location('hybrid_launch', PROJECT / 'src/la
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 os.chdir(cwd)
+
+
+class QwenDraftTests(unittest.TestCase):
+    def setUp(self):
+        self.base=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.backend=PROJECT/'backend'
+        self.enterContext(patch.object(launch,'root',self.backend))
+        self.draft=self.base/'external draft.pack'
+        self.draft.write_bytes(b'test draft')
+        self.settings=dict(QwenDraftPack=str(self.draft))
+
+    def test_draft_file_and_settings_fail_closed(self):
+        for key,values in [('QwenDraftWindow',['1','9','6.0']),('QwenDraftConf',['nan','inf','-0.1','1.1',True]),
+                           ('QwenDraftPack',['',str(self.base/'missing.pack')])]:
+            for value in values:
+                with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                    launch.qwen_draft_args(dict(self.settings,**{key:value}))
+        with self.assertRaises(ValueError):launch.qwen_draft_args(self.settings)
+        with patch.dict(launch.QWEN_PACKS,{self.draft.stat().st_size:'0'*64}):
+            with self.assertRaises(ValueError):launch.qwen_draft_args(self.settings)
+
+    def test_conversion_never_overwrites_or_accepts_unverified_sources(self):
+        source=self.base/'model.safetensors';source.write_bytes(b'wrong weights')
+        config=self.base/'config.json';config.write_bytes(b'{}')
+        output=self.base/'new.pack'
+        with patch.object(launch.subprocess,'run',side_effect=AssertionError):
+            with self.assertRaises(ValueError):launch.convert_qwen_draft(source,self.draft)
+            with self.assertRaises(ValueError):launch.convert_qwen_draft(source,output)
+            with self.assertRaises(ValueError):launch.convert_qwen_draft(source,output.with_suffix('.gguf'))
+            config.unlink()
+            with self.assertRaises(FileNotFoundError):launch.convert_qwen_draft(source,output)
+        self.assertFalse(output.exists())
+        self.assertEqual(self.draft.read_bytes(),b'test draft')
+
+    def test_export_preserves_manual_flags_through_bundled_server(self):
+        import sys
+        self.enterContext(patch.object(sys,'path',[str(PROJECT/'src'),str(self.backend/'terminal'),*sys.path]))
+        from release import DEFAULT_SETTINGS
+        from serve import server
+        for name in ('trunk.gguf','pack/index.txt','pack/dense.bin','pack/tokenizer/tokenizer.json'):
+            file=self.base/name;file.parent.mkdir(parents=True,exist_ok=True);file.touch()
+        settings=dict(DEFAULT_SETTINGS,**self.settings,Model=str(self.base),Native=str(self.base/'trunk.gguf'),
+                      Vision='关闭',PleOn='关闭',MtpOn='DFlash2',MtpDir='missing',Spec='0',Threshold='unused',
+                      RdnaPreset='fast',Proxy='开启')
+        out=self.base/'export.json'
+        # Only the pack fingerprint and hardware discovery are fixtures. Use the
+        # real shipped vocabulary, launcher, server and Qwen4 argument adapter.
+        self.enterContext(patch.dict(launch.QWEN_PACKS,{self.draft.stat().st_size:hashlib.sha256(self.draft.read_bytes()).hexdigest()}))
+        self.enterContext(patch.object(server.drafting,'hardware_of_config',return_value=('hip',['gfx1030'])))
+        self.enterContext(patch.object(server,'drafting_vram_mib',return_value=None))
+        self.enterContext(patch.object(server.qwen4_kind,'probe',side_effect=AssertionError))
+        self.enterContext(patch.object(server,'draft_costs_dir',return_value=self.base))
+        self.addCleanup(os.chdir,Path.cwd())
+        os.chdir(self.backend)
+        for window,conf in [('6','0.35'),('8','0.25')]:
+            launch.prepare(dict(settings,QwenDraftWindow=window,QwenDraftConf=conf),out)
+            cfg=json.loads(out.read_text('utf8'))
+            self.assertEqual(cfg['drafting'],'manual')
+            self.assertFalse(any(k.startswith('qwen4_mtp') for k in cfg))
+            self.assertEqual(cfg['env']['STRATA_POOL_SPIN_US'],'1000')
+            self.assertNotIn('STRATA_MTP_HEAD_PROXY',cfg['env'])
+            args=server.engine_args(cfg,cfg['exe'],announce=False)
+            self.assertNotIn('--mtp',args)
+            for key,value in {'--draft':'dflash2','--draft-model':str(self.draft.resolve()),'--spec':window,
+                              '--draft-conf':conf,'--spec-min-p':'0.4','--suffix-draft':'0','--draft-tap':'block-input',
+                              '--draft-fallback':'none','--mtp-draft-vocab':str(self.backend/'terminal/data/draft_vocab.bin')}.items():
+                self.assertEqual(args.count(key),1,key)
+                self.assertEqual(args[args.index(key)+1],value,key)
+            self.assertIsNone(server.mtp_retry_args(cfg,cfg['exe']))
+            self.assertIsNone(server.nodraft_retry_args(cfg,cfg['exe']))
 
 
 class CacheSettingsTests(unittest.TestCase):
@@ -49,7 +120,7 @@ class CacheSettingsTests(unittest.TestCase):
                         'mtp-rt-blk40/dense.bin','mtp-rt-blk40/experts.bin']:
                 file=base/rel;file.parent.mkdir(parents=True,exist_ok=True);file.touch()
             settings=dict(DEFAULT_SETTINGS, Model=tmp,Native=str(base/'trunk.gguf'),Vision='关闭',PleOn='关闭',
-                          Spec='4',Threshold='0.35',Experimental='开启')
+                          Spec='4',Threshold='0.35',Experimental='开启',QwenDraftPack='missing',QwenDraftConf='unused')
             before=Path.cwd()
             try:
                 os.chdir(backend)
@@ -58,6 +129,8 @@ class CacheSettingsTests(unittest.TestCase):
                         out=base/'config.json'
                         launch.prepare(dict(settings,MtpOn=mode),out)
                         cfg=json.loads(out.read_text('utf8'))
+                        self.assertNotIn('STRATA_POOL_SPIN_US',cfg['env'])
+                        self.assertNotIn('--draft-model',cfg['args'])
                         self.assertIn('qwen4-35b-a3b',cfg['aliases'])
                         self.assertEqual(cfg['env']['STRATA_GFX103_FAST_DEFAULTS'],'1')
                         args=qwen4_kind.extra_args(cfg,cfg['args'],exe=None,announce=False)

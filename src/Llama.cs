@@ -34,17 +34,59 @@ partial class Manager {
         Field("GlimmerContext","Glimmer 上下文","8192");Field("GlimmerKV","Glimmer KV","auto","auto","fp16","q8_0","q5_0","q4_0","q4_1","nvfp4");
         Field("GlimmerSwaKV","滑窗 KV","auto","auto","fp16","q8_0");
         Field("GlimmerDrafting","Glimmer 投机解码","off","off","dflash2");Field("GlimmerDraftK","DFlash2 草稿长度","7","4","7","8","15");
-        Field("GlimmerSuffix","Suffix lookahead","auto","auto","0","1");Field("GlimmerHostSelector","CPU 草稿选择器","auto","auto","0","1");
+        Field("GlimmerSuffix","后缀预测","auto","auto","0","1");Field("GlimmerHostSelector","CPU 草稿选择器","auto","auto","0","1");
         Field("GlimmerCpuFfn","CPU FFN 分组 · auto / N","auto");Field("GlimmerVision","Glimmer 视觉设备","off","off","auto","cpu","gpu");
         Field("GlimmerSlotCache","Glimmer 会话缓存 MiB","0");Field("GlimmerRdna2Attention","旧版 dot2 解码 · 已停用","0","0");
         inputs["GlimmerRdna2Attention"].IsEnabled=false;
-        Field("GlimmerPrefill","预填充 · 双 q8 / ≤128K","standard","standard","fp32-512","int8-512","dot2-1536");
+        Field("GlimmerPrefill","预填充 · 双 q8 / ≤128K","standard","standard","fp32-512","int8-512","dot2-512","dot2-1536");
         Field("GlimmerLongPrefillDuty","长提示占空比 % · dot2","30","30","40","50","60","75","100","auto");
-        ((ComboBox)inputs["GlimmerPrefill"]).SelectionChanged+=(s,e)=>
-            inputs["GlimmerLongPrefillDuty"].IsEnabled=Value("GlimmerPrefill")=="dot2-1536";
+        Bind("GlimmerPreset",ApplyGlimmerPreset);
         group=null;
         AddPath("GlimmerModel","Muse-Glimmer GGUF","GlimmerPaths");AddPath("GlimmerDraftModel","Glimmer DFlash2 GGUF","GlimmerPaths");AddPath("GlimmerProjector","Glimmer mmproj","GlimmerPaths");
         ((TextBox)inputs["GlimmerModel"]).TextChanged+=(s,e)=>UpdateModel();
+        foreach(string key in new[]{"GlimmerPrefill","GlimmerDrafting","GlimmerVision"})
+            ((ComboBox)inputs[key]).SelectionChanged+=(s,e)=>UpdateGlimmerUi();
+    }
+    bool GlimmerDot2 {get{return Value("GlimmerPrefill")=="dot2-1536"||Value("GlimmerPrefill")=="dot2-512";}}
+    void UpdateGlimmerUi(){
+        inputs["GlimmerLongPrefillDuty"].IsEnabled=GlimmerDot2;
+        bool draft=Value("GlimmerDrafting")=="dflash2";
+        // Leave a conflicting imported setting editable so it can be turned off.
+        inputs["GlimmerDrafting"].IsEnabled=!GlimmerDot2||draft;
+        inputs["GlimmerDraftK"].IsEnabled=inputs["GlimmerHostSelector"].IsEnabled=draft&&!GlimmerDot2;
+        ((FrameworkElement)inputs["GlimmerDraftModel"].Parent).IsEnabled=draft&&!GlimmerDot2;
+        ((FrameworkElement)inputs["GlimmerProjector"].Parent).IsEnabled=Value("GlimmerVision")!="off";
+    }
+    void ApplyGlimmerPreset(){
+        int context;
+        if(!int.TryParse(Value("GlimmerContext"),NumberStyles.None,CultureInfo.InvariantCulture,out context)||context<4096)
+            SetValue("GlimmerContext",defaults["GlimmerContext"]);
+        else if(context>131072)SetValue("GlimmerContext","131072");
+        SetValue("GlimmerKV","q8_0");SetValue("GlimmerSwaKV","q8_0");
+        SetValue("GlimmerDrafting","off");SetValue("GlimmerSuffix","auto");SetValue("GlimmerCpuFfn","auto");
+        if(Value("GlimmerLongPrefillDuty")!="auto")SetValue("GlimmerLongPrefillDuty","30");
+        SetValue("GlimmerPrefill","dot2-1536");
+        Message("已应用后缀预测预设。请核对上下文和长提示占空比，再检查配置。");
+    }
+    void UpdateDraftUi(){
+        bool mtp=IsQwen&&Value("MtpOn")=="开启",external=IsQwen&&Value("MtpOn")=="DFlash2";
+        var card=Get<Border>("QwenDraftCard");
+        card.Visibility=IsQwen?Visibility.Visible:Visibility.Collapsed;
+        card.IsEnabled=IsQwen;
+        foreach(string key in new[]{"Spec","Threshold","QwenDraftWindow","QwenDraftConf"}){
+            bool show=key.StartsWith("QwenDraft")?external:mtp;
+            var field=(FrameworkElement)inputs[key].Parent;
+            field.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+            field.IsEnabled=show;
+        }
+        Text("MtpHint").Visibility=mtp?Visibility.Visible:Visibility.Collapsed;
+        var panel=Get<StackPanel>("QwenPackPanel");
+        panel.Visibility=external?Visibility.Visible:Visibility.Collapsed;
+        panel.IsEnabled=external;
+        bool active=mtp&&Value("Spec")!="0";
+        inputs["Threshold"].IsEnabled=active;
+        ((FrameworkElement)inputs["MtpDir"].Parent).IsEnabled=active;
+        ((FrameworkElement)inputs["Proxy"].Parent).IsEnabled=active&&Value("RdnaPreset")=="auto";
     }
     void UpdateBackendUi(){
         if(!inputs.ContainsKey("LlamaModel")||!inputs.ContainsKey("PythonExe"))return;
@@ -54,14 +96,15 @@ partial class Manager {
         Text("QwenSetupHint").Visibility=IsQwen?Visibility.Visible:Visibility.Collapsed;
         // llama.cpp can still use the folder when no explicit GGUF is selected.
         Get<DockPanel>("ModelFolder").Visibility=IsGlimmer?Visibility.Collapsed:Visibility.Visible;
-        foreach(string key in flags.Concat(new[]{"Context","Resident","KV","Spec","Threshold","Vision","Threads","R","DR","MinB","Pin","Keep","Prefill","Cache","Slots","PromptCache","CacheEvery","CacheTail","CacheSpread","PleIo","LargePages","PleOn","MtpOn","DenseSame","ImageTokens","Pack","Native","Ple","Profile","MtpDir","Tokenizer","Projector","Reader","Deterministic","RdnaPreset"}))
+        foreach(string key in flags.Concat(new[]{"Context","Resident","KV","Vision","Threads","R","DR","MinB","Pin","Keep","Prefill","Cache","Slots","PromptCache","CacheEvery","CacheTail","CacheSpread","PleIo","LargePages","PleOn","DenseSame","ImageTokens","Pack","Native","Ple","Profile","Tokenizer","Projector","Reader","Deterministic","RdnaPreset"}))
             if(inputs.ContainsKey(key))((FrameworkElement)inputs[key].Parent).IsEnabled=IsQwen;
         Text("BackendHint").Text=IsLlama
-            ?I18n.Translate("llama.cpp 直接读取原始 GGUF，无需 Pack。API 模型名见 /v1/models。")
-            :IsGlimmer?I18n.Translate("原生 Muse-Glimmer：后缀预测默认 auto，无需草稿模型。使用 dot2-1536 时请关闭草稿。")
-            :I18n.Translate("Strata 用于 QWEN4 MoE；保留 NVFP4、PLE、MTP 与混合专家支持。");
+            ?"llama.cpp 直接读取原始 GGUF，无需 Pack。API 模型名见 /v1/models。"
+            :IsGlimmer?"原生 Muse-Glimmer：后缀预测默认 auto，无需草稿模型。两种 dot2 档均需关闭草稿。"
+            :"Strata 用于 Qwen4 MoE。默认使用 MTP，也可单独选择外置 DFlash2。";
         Btn("Fast").IsEnabled=Btn("Strict").IsEnabled=Btn("Neutral").IsEnabled=IsQwen;
         if(IsQwen&&Value("RdnaPreset")!="auto")foreach(string key in flags.Concat(new[]{"R","DR","MinB"}))((FrameworkElement)inputs[key].Parent).IsEnabled=false;
+        UpdateDraftUi();UpdateGlimmerUi();
     }
     void RenderGlimmer(Obj m){
         Render(m);

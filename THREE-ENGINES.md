@@ -1,10 +1,44 @@
-# 引擎说明 / Engines (1.6.0-preview.4)
+# 引擎说明 / Engines (1.6.0-preview.5)
 
 ## 主包与原生 Glimmer 附加包
 
-主包和安装版均包含 Strata-Qwen 和 llama.cpp。使用 llama.cpp 加载 Muse-Glimmer 时无需附加包。要测试独立引擎，请退出管理器，将同版本 `strata-glimmer-1.6.0-preview.4.zip` 解压至 `strata-hybrid.exe` 所在目录。确认存在 `backend/glimmer/strata-glimmer.exe` 和 `backend/glimmer_support.py`，再启动管理器。附加包依赖主包的 Python 环境。移除时先停止服务，切换回主包引擎并保存，退出管理器后只移走上述 `backend/glimmer` 目录及 `backend/glimmer_support.py`。卸载程序不会删除手动解压的附加包。
+主包和安装版均包含 Strata-Qwen 和 llama.cpp。使用 llama.cpp 加载 Muse-Glimmer 时无需附加包。要测试独立引擎，请退出管理器，将同版本 `strata-glimmer-1.6.0-preview.5.zip` 解压至 `strata-hybrid.exe` 所在目录。确认存在 `backend/glimmer/strata-glimmer.exe` 和 `backend/glimmer_support.py`，再启动管理器。附加包依赖主包的 Python 环境。移除时先停止服务，切换回主包引擎并保存，退出管理器后只移走上述 `backend/glimmer` 目录及 `backend/glimmer_support.py`。卸载程序不会删除手动解压的附加包。
 
-升级便携版请使用新目录。preview.4 打包时核对 `0002` 至 `0009` 的全部补丁。启用 `dot2-1536` 时，启动器按 `backend/glimmer/BUILD.json` 核对末尾的 `0008`、`0009` 补丁及原生 EXE 的 SHA256。preview.3 只到 `0008`，仅兼容固定档且额外会话缓存为零的旧配置。构建方式见 [engine-patches/README.md](engine-patches/README.md)。
+升级便携版请使用新目录。preview.5 沿用 preview.4 的三套引擎，打包时核对 `0002` 至 `0009` 的全部 Glimmer 补丁。启用 dot2 时，启动器按 `backend/glimmer/BUILD.json` 核对末尾的 `0008`、`0009` 补丁及原生 EXE 的 SHA256。preview.3 只到 `0008`，仅兼容固定档且额外会话缓存为零的旧配置。构建方式见 [engine-patches/README.md](engine-patches/README.md)。
+
+### Qwen4 外置 DFlash2 / External draft packs
+
+`strata` 读取 `MtpOn`：`开启` 使用原 MTP（窗口 `Spec`、置信度 `Threshold`），`关闭` 保留原无草稿模式，`DFlash2` 使用独立 `QwenDraftPack`、`QwenDraftWindow` 和 `QwenDraftConf`。DFlash2 使用 `drafting=manual`、`--draft-tap block-input`、`--draft-fallback none`、`--suffix-draft 0`、`--spec-min-p 0.4` 和随包 `draft_vocab.bin`，仅在该模式的后端进程设置 `STRATA_POOL_SPIN_US=1000`。启动器检查文件后才准备可选适配器。重新导入运行配置时，`--spec` 与 `--draft-conf` 分别还原到 DFlash2 的窗口和置信度。
+
+固定来源 / Source: [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/e2d573467f835d61d460885e34eb2b0fdd52f187)。输入文件须同目录。以下两个 DF2P v1 包均保留 BF16 选择器，管理器生成 Q4_0。`QwenDraftPack` 请指向单个 `.pack` 文件。
+
+| 文件 / File | SHA256 |
+| --- | --- |
+| `model.safetensors` | `50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d` |
+| `config.json` | `62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f` |
+| Q4_0 · 405419008 bytes | `b7db0283da0ac68ee28a338876ca71216af285f958b65a2e5af6d4352d6d0476` |
+| Q8_0 · 539374592 bytes | `ca3ab1736a53e2be35fce64b853c5d2d54b6bd795eb4cf15d8987c457b8136af` |
+| `terminal/data/draft_vocab.bin` | `b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91` |
+
+从主包目录运行等效的离线转换，输入和输出均用绝对路径。输出文件必须尚不存在。
+
+```powershell
+.\backend\runtime\python.exe -I -B -X utf8 -u .\backend\launch.py --prepare-qwen-draft "D:\Draft\model.safetensors" "D:\Draft\Qwen4-DFlash2.q4_0.pack"
+```
+
+### RX 6800：预测实验与发布范围
+
+以下为每项一次的历史文本实验，未在本次打包时重跑 GPU。随包 Strata 引擎 SHA256 前缀为 `e258e0308bfd`，Glimmer 为 `54edf3144153`。实验内核和草稿权重未随包分发。
+
+| 任务 | 对照顺序 | 解码 token/s | 请求总时长（秒） | API 输出 token |
+| --- | --- | ---: | ---: | ---: |
+| Qwen4 SVG 初稿，输入 5120 | MTP → DFlash2 | 148.5 → 161.1 | 42.64 → 35.36 | 5949 → 5279 |
+| Qwen4 SVG 改稿，输入 14920 | MTP → DFlash2 | 151.9 → 179.2 | 76.30 → 80.60 | 10492 → 13147 |
+| Glimmer 冷输入 13546 | 后缀关 → 开 | 37.2 → 44.5 | 59.55 → 55.14 | 1024 → 1024 |
+
+Qwen4 对照采用实验引擎 `b76e6ddf4c1b`，DFlash2 窗口 6、置信度 0.35。两种模式输出内容和长度不同，改稿时 DFlash2 解码更快但耗时更长。随包 Strata 引擎另一次测试实际接受了 507 个草稿 token 中的 329 个，1024 token 内只有思考内容，不能据此判断成稿质量或复现上表速度。
+
+Glimmer 使用同一实验版 `dot2-512`、Muse-Glimmer 1.5 30B IQ3_XXS、双 Q8、131072 上下文、主机嵌入，`xhigh`、温度 1、top_p 0.95、top_k 64、seed 42。只切换后缀，两次都达到输出上限，正文与含思考的响应哈希均相同。引擎生成 1018 个 token，服务另插入 6 个收尾 token；开启后缀时接受 222/236 个提议。总时长含预填充和收尾，不含模型加载。该样本不能预测其他任务的收益。Glimmer 的选择性 Q4_0 草稿属于另一项实验，本版预设不使用外置草稿。
 
 ### 0009：输入复用和自动暂停
 
@@ -41,12 +75,12 @@ OpenCode V2：将 `src/opencode.example.json` 的 `providers.strata-hybrid` 合�
 - RX 6800 上，llama.cpp 的 Muse-Glimmer GPU 路径已拦截 `q8_0` KV 与 `draft-dflash2` 的组合。已测试的配置为 131072 上下文、`q8_0` KV、batch 384、microbatch 128、投机解码 `none`。关闭草稿、检查点、算子融合或单独禁用 SDMA 时仍发生过 HIP 超时。当前启动器保留前缀和检查点复用，仅为该模型的 GPU Q8 服务子进程设置 `PAL_DISABLE_SDMA=1`、`GPU_MAX_HW_QUEUES=2`、`AMD_SERIALIZE_COPY=3`，限制硬件队列数并在复制前后等待完成。[HIP 7.2 环境变量说明](https://rocm.docs.amd.com/projects/HIP/en/docs-7.2.0/reference/env_variables.html)。这些措施可能影响吞吐，超时原因尚未确定。
 - llama.cpp 的 `53/53` 层卸载不包括默认映射在 CPU 的输入嵌入表。显存足够时将“Glimmer 输入嵌入”设为 `ROCm0` 可指定 `--override-tensor ^token_embd\.weight$=ROCm0`。本机 IQ3_XXS 的设备权重缓冲区从 9465 MiB 增至 12030 MiB；双 Q8 KV 占约 931 MiB。该选择可能妨碍自动分层，默认 `auto`。CPU 模式和其他架构不应用此选项。
 - 构建原生 Glimmer 时，在 `Niko1221/Strata@233fe3b3d56092434d36943ce7128b102cda3534` 依次应用 `engine-patches/0002` 至 `0009`。构建和导入时分别选到 `-PrefixPacing` 和 `--prefix-pacing`，验证所有补丁。`0005` 采用[上游 INT8 内核](https://github.com/Niko1221/Strata/blob/03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3/engine/src/glimmer/hip/glimmer_rdna2_i8.cuh)和本地调度，MIT 许可随补丁及运行库提供。[完整命令和数值测试](engine-patches/README.md)。
-- 原生版 `GlimmerPrefill` 默认 `standard`。其余三个选项都要求全局和滑窗 KV 设为 `q8_0`，上下文不超过 131072，并关闭 IQ 重排。`fp32-512` 和 `int8-512` 使用 FP32 分块注意力，后者启用 INT8 提示投影。`dot2-1536` 为 RX 6800 选项，扩展 INT8 投影支持，使用 1536 分块及带 FP16 舍入的 dot2 提示注意力。启用外部草稿时会提示关闭草稿；手动指定 CPU FFN 层数大于零时退回 `int8-512`。旧版导致乱码的 dot2 解码路径始终关闭，Q8 单步解码沿用 FP32 注意力。
+- 原生版 `GlimmerPrefill` 默认 `standard`。其余四档都要求全局和滑窗 KV 设为 `q8_0`，上下文不超过 131072，并关闭 IQ 重排。`fp32-512` 和 `int8-512` 使用 FP32 分块注意力，后者启用 INT8 提示投影。`dot2-1536` 和 `dot2-512` 选择不同的预填充分块，使用带 FP16 舍入的 dot2 提示注意力，均要求关闭外置草稿。`dot2-1536` 手动指定 CPU FFN 层数大于零时仍退回 `int8-512`。新增的 `dot2-512` 要求 CPU FFN `auto` 或 `0`、会话缓存 `0`，条件不满足时直接提示错误。旧版导致乱码的 dot2 解码路径始终关闭，Q8 单步解码沿用 FP32 注意力。
 - `tests/build_glimmer_quant_probe.ps1 -AttentionOnly` 编译 FP32 注意力探针，加 `-PromptDot2` 编译独立的预填充探针。两者以 `--prefill` 运行；后者在 CPU 参考中按内核规则对查询、概率和反量化后的 V 做 FP16 舍入，误差门槛保持不变。两种精度的输出可能不同。使用 `-PromptInt8` 单独编译 gfx1030 投影探针，以本地 GGUF 路径为参数运行。
 - `0007` 在 `dot2-1536` 档为单步解码启用独立的 FP32 Wave32 内核，按 32 个查询头、2 个 KV 头和 128 维处理 Q8 缓存。17–64 个新增 token 可使用 INT8 短提示投影。用 `-AttentionOnly -Q8Decode` 编译独立探针并带 `--graphs` 运行，覆盖空分片、滑窗、环形缓存和图重放。
 - `0008` 在该档为 1–4 个查询使用 FP32 Wave32 解码，针对单、双 token 优化 IQ/K 投影。小 top_k 采样只保留前 k+1 项，遇到影响次序的同分项回退。采样时 `suffix` 可用已有文本预测下一个 token，只有模型采样命中且未结束才采样第二行。此路径要求单卡、无草稿、无惩罚、未启用 ZE，收益随文本重复程度变化。将 `suffix` 设为 `0` 可关闭预测。
 - `dot2-1536` 在满足条件的 Windows 独显上复用已结束计算的工作区，并尝试将 BF16 输入嵌入无损压缩后放入显存。每组 256 个数只对指数编码，符号和尾数原样保留；不可压缩的组使用原始值。当前 IQ3_XXS 实测从 2565 MiB 缩至约 1730 MiB。单卡、双 Q8、无草稿、无 CPU FFN、非分页、固定 KV、无 GPU 视觉时才尝试。HIP 和 WDDM 在分配前后均须满足至少 2 GiB 的原有保留量，另留 128 MiB；显存不足会保留主机表。日志出现 `device BF16 embeddings` 表示设备放置成功，仅有 `gpu_emb=1` 也可能是主机映射。桌面占用和预算会变化。
-- 长提示占空比 `GlimmerLongPrefillDuty` 除 `auto` 外还有固定档 `30 / 40 / 50 / 60 / 75 / 100`，默认 `30`。固定档仅在 `dot2-1536` 的未缓存文本超过 8192 token 时生效。单卡、无草稿、无 CPU FFN、非分页且当前分块超过 64 个 token 时，每两层暂停一次；其余情况在分块之间暂停。`30` 代表每计算 1 秒累计约暂停 2.33 秒，`100` 表示不暂停。固定档不读取温度，不改驱动、功率或频率设置，也不限制解码。长输入请先确认散热。本机在无间歇长预填充时曾观察到热点 110°C，早期按整块暂停的 40% 测试也触发过 99°C 中止保护。
+- 长提示占空比 `GlimmerLongPrefillDuty` 除 `auto` 外还有固定档 `30 / 40 / 50 / 60 / 75 / 100`，默认 `30`。两个 dot2 档的固定占空比仅在未缓存文本超过 8192 token 时生效。单卡、无草稿、无 CPU FFN、非分页且当前分块超过 64 个 token 时，每两层暂停一次；其余情况在分块之间暂停。`30` 代表每计算 1 秒累计约暂停 2.33 秒，`100` 表示不暂停。固定档不读取温度，不改驱动、功率或频率设置，也不限制解码。长输入请先确认散热。本机在无间歇长预填充时曾观察到热点 110°C，早期按整块暂停的 40% 测试也触发过 99°C 中止保护。
 - 服务就绪后运行 `backend\runtime\python.exe tests\run_pelican.py --backend llama.cpp --output <新目录>`；原生引擎使用 `--backend strata-glimmer`。可用 `--fixture <本地请求.json>` 复用系统消息和工具定义。脚本检查四档模板和流式 SVG，保存计时和正文哈希。完整 SVG 会在追问前单独保存为 `pelican.svg.txt`。先检查内容，再用隔离的图片查看器核对画面。请勿提交含个人信息的请求文件。
 
 各组对照前重启服务，保持请求模板、采样和硬件设置一致。首个 token 可以是思考内容，`answer_s` 单列正文开始时间。流式解码速度按 `(completion_tokens - 1) / (total_s - first_s)` 计算，包括思考。可选参数：

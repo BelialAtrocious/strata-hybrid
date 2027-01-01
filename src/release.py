@@ -7,7 +7,7 @@ logs and machine-local settings; those are created by one-click setup.
 from pathlib import Path
 import argparse, hashlib, json, os, re, runpy, sys, zipfile
 
-VERSION = "1.6.0-preview.4"
+VERSION = "1.6.0-preview.5"
 src = Path(__file__).resolve().parent
 proj = src.parent
 dist = proj / "dist"
@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
     "GlimmerSlotCache": "0", "GlimmerRdna2Attention": "0", "GlimmerPrefill": "standard", "GlimmerLongPrefillDuty": "30",
     "Context": "262144", "Resident": "32768", "KV": "nvfp4", "Reserve": "1536",
     "Spec": "3", "Threshold": "0.5", "Effort": "high", "Budget": "0",
+    "QwenDraftPack": "", "QwenDraftWindow": "6", "QwenDraftConf": "0.35",
     "Vision": "开启", "Threads": "6", "Port": "8179",
     "temperature": "1", "top_p": "0.95", "top_k": "20", "seed": "",
     "Experimental": "自动", "Mmq": "自动", "Dense": "自动", "Proven": "自动",
@@ -59,7 +60,7 @@ def include(rel: Path) -> bool:
         return False
     if re.fullmatch(r'gfx[0-9a-f]+-mp\d+-rocblas-.*\.txt', rel.name, re.I):
         return False  # Hardware-local tuning must be generated on the receiving machine.
-    if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new", ".gguf", ".safetensors"):
+    if rel.suffix.lower() in (".pyc", ".log", ".tmp", ".new", ".gguf", ".safetensors", ".pack"):
         return False
     return True
 
@@ -143,7 +144,8 @@ def main():
     manager=args.manager if args.manager is not None else exe
     if not manager.is_file():
         sys.exit("strata-hybrid.exe not found; run build.ps1 first")
-    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe", "glimmer_support.py", "glimmer/strata-glimmer.exe"):
+    for need in ("bin/strata.exe", "runtime/python.exe", "terminal/serve/server.py", "terminal/data/draft_vocab.bin",
+                 "terminal/tools/dflash2_pack.py", "launch.py", "lora_support.py", "llama_support.py", "llama/llama-server.exe", "glimmer_support.py", "glimmer/strata-glimmer.exe"):
         path=(args.glimmer_runtime/'strata-glimmer.exe' if need=='glimmer/strata-glimmer.exe' and args.glimmer_runtime is not None
               else backend/need)
         if not path.is_file():

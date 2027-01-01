@@ -11,6 +11,7 @@ import sys
 from llama_support import choice, gguf_file, integer, model_identity
 
 COMMIT = '233fe3b3d56092434d36943ce7128b102cda3534'
+DOT2_PROFILES = ('dot2-512', 'dot2-1536')
 
 
 def architecture(path):
@@ -38,11 +39,12 @@ def config(root, settings):
     cpu_ffn = settings.get('GlimmerCpuFfn', 'auto')
     if cpu_ffn != 'auto':cpu_ffn = str(integer(settings, 'GlimmerCpuFfn', 'auto', 0, 78))
     args += ['--cpu-ffn', cpu_ffn]
+    prefill = choice(settings, 'GlimmerPrefill', 'standard', ('standard', 'fp32-512', 'int8-512', *DOT2_PROFILES))
     drafting = choice(settings, 'GlimmerDrafting', 'off', ('off', 'dflash2'))
     if drafting == 'dflash2':
-        if settings.get('GlimmerPrefill') == 'dot2-1536':
-            raise ValueError('dot2-1536 uses native suffix prediction. Set GlimmerDrafting to off. '
-                             'DFlash2 cannot be used with dot2-1536 or GlimmerSlotCache.')
+        if prefill in DOT2_PROFILES:
+            raise ValueError(f'{prefill} uses native suffix prediction. Set GlimmerDrafting to off. '
+                             'DFlash2 cannot be used with dot2 or GlimmerSlotCache.')
         args += ['--draft', str(gguf_file(settings.get('GlimmerDraftModel', ''), 'matching DFlash2 draft'))]
     vision = choice(settings, 'GlimmerVision', 'off', ('off', 'auto', 'cpu', 'gpu'))
     if vision != 'off':
@@ -57,7 +59,9 @@ def config(root, settings):
     env = {'STRATA_GLIMMER_PA_RDNA2': '0'}
     # The FP32 tiled prefill kernel is independent of the broken dot2 PA path.
     # Keep a bounded scratch allocation and the smaller DFlash2 history ring.
-    prefill = choice(settings, 'GlimmerPrefill', 'standard', ('standard', 'fp32-512', 'int8-512', 'dot2-1536'))
+    if prefill == 'dot2-512' and (context > 131072 or kv != 'q8_0' or settings.get('GlimmerSwaKV') != 'q8_0'
+                                  or cpu_ffn not in ('0','auto') or slot_mib):
+        raise ValueError('dot2-512 requires dual q8_0 KV, context <= 131072, CPU FFN auto or 0 and GlimmerSlotCache 0.')
     if prefill == 'dot2-1536' and cpu_ffn not in ('0','auto'):
         print('[glimmer] dot2-1536 requires GPU FFN; falling back to int8-512.', file=sys.stderr, flush=True)
         prefill = 'int8-512'
@@ -66,8 +70,8 @@ def config(root, settings):
             # The explicit flag, unlike the environment variable, keeps the compact ring.
             args += ['--prefill-chunk', '1536' if prefill == 'dot2-1536' else '512']
             env.update(GLIMMER_KV_FLASH_FP32='1', GLIMMER_IQ_REPACK='0')
-            if prefill in ('int8-512','dot2-1536'):env['GLIMMER_RDNA2_PREFILL'] = '1'
-            if prefill == 'dot2-1536':
+            if prefill == 'int8-512' or prefill in DOT2_PROFILES:env['GLIMMER_RDNA2_PREFILL'] = '1'
+            if prefill in DOT2_PROFILES:
                 env['GLIMMER_PROMPT_DOT2'] = '1'
                 duty = choice(settings, 'GlimmerLongPrefillDuty', '30', ('100', '75', '60', '50', '40', '30', 'auto'))
                 if duty != '100':env['GLIMMER_LONG_PREFILL_DUTY'] = duty

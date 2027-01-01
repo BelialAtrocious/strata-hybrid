@@ -110,7 +110,13 @@ partial class Manager {
         group="EngineOptions";Field("BackendKind","推理后端","strata","strata","llama.cpp");Field("RdnaPreset","RDNA2 预设","auto","auto","fast","strict");group=null;
         Field("Context","上下文 · tokens","262144");Field("Resident","常驻 KV · tokens","32768");
         Field("KV","KV 格式","nvfp4","nvfp4","q4_0","k8v4","fp16","fp8");Field("Reserve","显存预留 · MiB","1536");
-        Field("Spec","MTP 窗口","3","0","1","2","3","4","5","6","7","8");Field("Threshold","草稿置信度","0.5");
+        group="QwenDraftOptions";
+        Field("MtpOn","Qwen4 投机解码","开启","开启","关闭","DFlash2");
+        Field("Spec","MTP 窗口","3","0","1","2","3","4","5","6","7","8");Field("Threshold","MTP 置信度","0.5");
+        Field("QwenDraftWindow","DFlash2 窗口","6","2","3","4","5","6","7","8");Field("QwenDraftConf","DFlash2 置信度","0.35");
+        group=null;
+        AddPath("QwenDraftPack","DFlash2 .pack","QwenPackPaths");
+        Bind("ConvertQwenDraft",ConvertQwenDraft);
         Field("Effort","默认思考档位","high","none","low","medium","high","xhigh");Field("Budget","思考预算","0");
         Field("Vision","视觉","开启","开启","关闭","HIP");Field("Threads","视觉线程","6");Field("Port","服务端口","8179");
         Field("temperature","温度","1");Field("top_p","Top P","0.95");Field("top_k","Top K","20");Field("seed","随机种子","");
@@ -131,6 +137,7 @@ partial class Manager {
         InitLanguage();
         ((ComboBox)inputs["BackendKind"]).SelectionChanged+=(s,e)=>{if(Value("BackendKind")==null)return;UpdateBackendUi();UpdateModel();State();if(page==3)RefreshSetupState();};
         ((ComboBox)inputs["RdnaPreset"]).SelectionChanged+=(s,e)=>{UpdatePreset();UpdateBackendUi();};
+        foreach(string key in new[]{"MtpOn","Spec"})((ComboBox)inputs[key]).SelectionChanged+=(s,e)=>UpdateDraftUi();
         UpdateBackendUi();
     }
     void Field(string id,string title,string value,params string[] choices){
@@ -214,7 +221,7 @@ partial class Manager {
         if(IsQwen&&Value("Native")==""&&!Directory.Exists(cfg["Model"]))throw new Exception("模型目录不存在，请重新选择。");
         ValidateAdvanced();
         double max=Number(IsLlama?"LlamaContext":IsGlimmer?"GlimmerContext":"Context",IsLlama?512:IsGlimmer?4096:1024,524288,true);
-        if(IsQwen){Number("Resident",0,max,true);Number("Threshold",0,1,false);Number("Threads",1,128,true);}
+        if(IsQwen){Number("Resident",0,max,true);Number("Threads",1,128,true);}
         if(!IsGlimmer)Number("Reserve",0,16384,true);
         Number("Port",1,65535,true);Number("Budget",0,max,true);
         var shared=new Obj{{"temperature",Number("temperature",0,2,false)},{"top_p",Number("top_p",0.001,1,false)},{"top_k",(int)Number("top_k",1,64,true)}};
@@ -284,6 +291,7 @@ partial class Manager {
         else foreach(string key in new[]{"Detect","Bundled"})Btn(key).IsEnabled=off&&utility==null;
         Btn("Open").IsEnabled=root!="";Btn("Save").IsEnabled=root!=""&&(off||connected);
         Btn("LoraInspect").IsEnabled=off&&utility==null&&root!="";
+        Btn("ConvertQwenDraft").IsEnabled=off&&utility==null&&root!=""&&IsQwen;
         Get<ProgressBar>("Progress").IsIndeterminate=!off&&!connected;
         Get<ProgressBar>("Progress").Value=connected?100:0;
         Text("Phase").Text=off?"等待启动":connected?"已就绪":checking?"正在检查…":"加载模型中…";

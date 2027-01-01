@@ -15,7 +15,7 @@ class LocalizationTests {
             try{Manager.TestBackendProcess(args[1],args[2]);Console.WriteLine("WPF backend lifecycle passed.");return 0;}
             catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
-        try{Manager.TestLocalization(args.Length>0?args[0]:null,args.Length>1?args[1]:null,args.Length>2?args[2]:null);Console.WriteLine("Localization and monitor tests passed.");return 0;}
+        try{Manager.TestLocalization(args.Length>0&&args[0]!="-"?args[0]:null,args.Length>1&&args[1]!="-"?args[1]:null,args.Length>2?args[2]:null);Console.WriteLine("Localization and monitor tests passed.");return 0;}
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
@@ -72,11 +72,19 @@ partial class Manager {
             {"env",new Obj{{"GLIMMER_KV_FLASH_FP32","1"},{"GLIMMER_IQ_REPACK","0"},{"GLIMMER_RDNA2_PREFILL","1"},{"GLIMMER_PROMPT_DOT2","1"},{"GLIMMER_LONG_PREFILL_DUTY","40"}}}});
         Assert(dot["GlimmerPrefill"]=="dot2-1536","Glimmer dot2 prefill import");
         Assert(dot["GlimmerLongPrefillDuty"]=="40","Glimmer long prefill duty import");
+        var small=ReadRun(new Obj{{"arch","muse-glimmer"},{"args",new object[]{"--prefill-chunk","512","--suffix","0"}},
+            {"env",new Obj{{"GLIMMER_KV_FLASH_FP32","1"},{"GLIMMER_IQ_REPACK","0"},{"GLIMMER_RDNA2_PREFILL","1"},{"GLIMMER_PROMPT_DOT2","1"},{"GLIMMER_LONG_PREFILL_DUTY","auto"}}}});
+        Assert(small["GlimmerPrefill"]=="dot2-512"&&small["GlimmerSuffix"]=="0"&&small["GlimmerLongPrefillDuty"]=="auto","Import 512 dot2 independently of INT8");
         var prom=ParsePrometheus("# comment\nllamacpp:tokens_predicted_total 42\nllamacpp:predicted_tokens_seconds 2.5e1\nllamacpp:prompt_tokens_seconds NaN\n");
         Assert(D(prom,"tokens_predicted_total")==42 && D(prom,"predicted_tokens_seconds")==25 && !prom.ContainsKey("prompt_tokens_seconds"),"llama.cpp metrics parsing");
         var rdna=ReadRun(new Obj{{"args",new object[]{"--kv","nvfp4"}},{"qwen4_mtp","draft"},{"qwen4_mtp_mode","on"},
             {"qwen4_mtp_spec",4},{"qwen4_mtp_min_p",0.35},{"env",new Obj{{"STRATA_GFX103_DEFAULTS","0"}}}});
         Assert(rdna["MtpOn"]=="开启" && rdna["MtpDir"]=="draft" && rdna["Spec"]=="4" && rdna["Threshold"]=="0.35" && rdna["Experimental"]=="关闭","RDNA2 0.1.96 config import");
+        var df=ReadRun(new Obj{{"drafting","manual"},{"args",new object[]{"--spec","7","--spec-min-p","0.4","--draft","dflash2",
+            "--draft-model",@"C:\中文模型\外置 1.pack","--draft-conf","0.28","--suffix-draft","0","--draft-fallback","none"}}});
+        Assert(df["BackendKind"]=="strata"&&df["MtpOn"]=="DFlash2"&&df["QwenDraftWindow"]=="7"&&df["QwenDraftConf"]=="0.28","Qwen4 DFlash2 config import");
+        Assert(df["QwenDraftPack"]==@"C:\中文模型\外置 1.pack"&&!df.ContainsKey("Spec")&&!df.ContainsKey("Threshold"),"DFlash2 settings must not overwrite MTP");
+        Assert(ReadRun(new Obj{{"qwen4_mtp_mode","off"},{"args",new object[]{"--spec","2"}}})["MtpOn"]=="关闭","Plain Qwen4 import");
         var glimmerRun=ReadRun(new Obj{{"arch","muse-glimmer"},{"args",new object[]{"--model","Muse.gguf","--ctx","32768","--draft","draft.gguf","--mmproj","vision.gguf","--vision-mode","cpu"}},
             {"sampling",new Obj{{"temperature",0.5},{"seed",42}}},{"env",new Obj{{"STRATA_GLIMMER_PA_RDNA2","1"}}},{"effort","off"},{"port",9123}});
         Assert(glimmerRun["BackendKind"]=="strata-glimmer"&&glimmerRun["GlimmerDrafting"]=="dflash2"&&glimmerRun["GlimmerVision"]=="cpu"&&glimmerRun["GlimmerContext"]=="32768","Native Glimmer config import");
@@ -94,12 +102,31 @@ partial class Manager {
                 var packaged=Read<System.Collections.Generic.Dictionary<string,string>>(defaultSettings);
                 Assert(packaged.Count==m.defaults.Count,"Packaged/UI settings count differs");
                 foreach(var setting in m.defaults)Assert(packaged.ContainsKey(setting.Key)&&packaged[setting.Key]==setting.Value,"Packaged/UI default differs: "+setting.Key);
+                Console.WriteLine("Checked {0} packaged settings against WPF defaults.",packaged.Count);
             }
             // Exercise a legacy config, not the user's currently saved LoRA preference.
             // Apply only changes the in-memory controls; never save this test fixture.
             m.Apply(new System.Collections.Generic.Dictionary<string,string>());
             var values=m.inputs.Keys.ToDictionary(k=>k,k=>m.Value(k));
             Assert(m.Value("LoraOn")=="关闭","Legacy configs must not enable LoRA");
+            Assert(m.Value("MtpOn")=="开启"&&m.Value("Spec")=="3"&&m.Value("Threshold")=="0.5","Legacy Qwen4 keeps MTP");
+            Assert(m.Value("QwenDraftPack")==""&&m.Value("QwenDraftWindow")=="6"&&m.Value("QwenDraftConf")=="0.35","External draft defaults");
+            Assert(m.inputs["Threshold"].IsEnabled&&!m.inputs["QwenDraftPack"].IsEnabled,"MTP controls");
+            m.Apply(df);
+            Assert(!m.inputs["Spec"].IsEnabled&&!m.inputs["MtpDir"].IsEnabled&&!m.inputs["Proxy"].IsEnabled&&m.inputs["QwenDraftWindow"].IsEnabled&&m.inputs["QwenDraftPack"].IsEnabled,"External draft controls");
+            string temp=Path.Combine(Path.GetTempPath(),"hybrid-detect-"+Guid.NewGuid().ToString("N"));
+            try{
+                Directory.CreateDirectory(Path.Combine(temp,"mtp-rt-blk40"));
+                m.DetectMtp(temp);
+                Assert(m.Value("MtpOn")=="DFlash2"&&m.Value("QwenDraftPack")==df["QwenDraftPack"],"Detect must preserve an explicit external draft");
+            }finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}
+            m.SetValue("BackendKind","llama.cpp");
+            Assert(m.Get<Border>("QwenDraftCard").Visibility==Visibility.Collapsed&&!m.inputs["QwenDraftPack"].IsEnabled,"Hide Qwen controls on llama.cpp");
+            m.SetValue("BackendKind","strata");m.SetValue("MtpOn","关闭");
+            Assert(!m.inputs["Spec"].IsEnabled&&!m.inputs["QwenDraftWindow"].IsEnabled&&!m.inputs["QwenDraftPack"].IsEnabled,"Plain Qwen4 disables both drafters");
+            m.SetValue("MtpOn","开启");
+            Assert(m.Value("Spec")=="3"&&m.Value("Threshold")=="0.5"&&m.Value("QwenDraftWindow")=="7"&&m.Value("QwenDraftPack")==df["QwenDraftPack"],"Independent drafts survive backend/mode switches");
+            m.Apply(values);
             m.SetValue("LoraPath",@"C:\中文模型\测试 LoRA.gguf");m.SetValue("LoraScale","-0.5");
             string model=m.Box("Model").Text;
             m.SetValue("Vision","关闭");m.SetValue("CacheTail","开启");
@@ -111,6 +138,11 @@ partial class Manager {
                 Assert(m.Box("Logs").Text=="原始日志 C:\\中文模型\\开启.gguf","Raw logs changed");
                 Assert((string)m.Btn("Start").Content==(language=="en"?"Start service":"启动服务"),"Static label did not switch");
                 Assert((string)m.Btn("LoraInspect").Content==(language=="en"?"Inspect LoRA":"检查 LoRA"),"LoRA button translation");
+                var choice=new ChoiceTranslation();
+                Assert((string)choice.Convert("开启",typeof(string),"MtpOn",CultureInfo.InvariantCulture)=="MTP"&&m.Value("MtpOn")=="开启","MTP presentation and persisted value");
+                Assert((string)choice.Convert("开启",typeof(string),"Vision",CultureInfo.InvariantCulture)==(language=="en"?"On":"开启"),"Other switches retain normal labels");
+                Assert((string)m.Btn("ConvertQwenDraft").Content==(language=="en"?"Convert safetensors…":"转换 safetensors…"),"Qwen converter translation");
+                Assert((string)m.Btn("GlimmerPreset").Content==(language=="en"?"Apply suffix preset":"应用后缀预测预设"),"Glimmer preset translation");
                 Assert(m.Value("LoraPath")==@"C:\中文模型\测试 LoRA.gguf"&&m.Value("LoraScale")=="-0.5","LoRA path/scale changed during translation");
                 m.Message("配置已保存。");
                 Assert(m.Text("Message").Text==(language=="en"?"Config saved.":"配置已保存。"),"Dynamic status did not translate");
@@ -152,6 +184,17 @@ partial class Manager {
             m.SetValue("GlimmerSlotCache","0");
             m.SetValue("GlimmerLongPrefillDuty","50");m.SetValue("GlimmerPrefill","int8-512");
             Assert(!m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&m.Value("GlimmerLongPrefillDuty")=="50","Keep inactive duty choice");
+            m.SetValue("GlimmerDrafting","dflash2");m.SetValue("GlimmerDraftModel","old.gguf");
+            m.SetValue("GlimmerSuffix","0");m.SetValue("GlimmerCpuFfn","4");m.SetValue("GlimmerContext","32768");
+            m.ApplyGlimmerPreset();
+            Assert(m.Value("GlimmerPrefill")=="dot2-1536"&&m.Value("GlimmerKV")=="q8_0"&&m.Value("GlimmerSwaKV")=="q8_0","Suffix preset dual KV");
+            Assert(m.Value("GlimmerContext")=="32768"&&m.Value("GlimmerLongPrefillDuty")=="30"&&m.Value("GlimmerCpuFfn")=="auto","Keep valid context, use conservative pacing");
+            Assert(m.Value("GlimmerDrafting")=="off"&&m.Value("GlimmerSuffix")=="auto"&&m.Value("GlimmerDraftModel")=="old.gguf"&&!m.inputs["GlimmerDraftModel"].IsEnabled,"Disable draft without losing its path");
+            m.SetValue("GlimmerLongPrefillDuty","auto");m.SetValue("GlimmerContext","262144");m.ApplyGlimmerPreset();
+            Assert(m.Value("GlimmerContext")=="131072"&&m.Value("GlimmerLongPrefillDuty")=="auto","Cap context and preserve adaptive pacing");
+            m.SetValue("GlimmerPrefill","dot2-512");
+            Assert(m.inputs["GlimmerLongPrefillDuty"].IsEnabled&&!m.inputs["GlimmerDrafting"].IsEnabled,"Small dot2 chunk also supports pacing and requires no draft");
+            m.SetValue("GlimmerPrefill","int8-512");
             m.SetValue("GlimmerVision","cpu");m.SetValue("GlimmerDrafting","dflash2");
             m.SetValue("BackendKind","llama.cpp");m.UpdateBackendUi();
             Assert(m.Value("LlamaSpecType")=="draft-dflash2"&&m.Value("LlamaVision")=="cpu"&&m.Value("LlamaDraftModel")==@"C:\中文模型\draft.gguf","Backend switches preserve independent settings");

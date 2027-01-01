@@ -38,7 +38,10 @@ static class I18n {
 }
 
 sealed class ChoiceTranslation : IValueConverter {
-    public object Convert(object value,Type target,object parameter,CultureInfo culture){return I18n.Translate(value as string)??value;}
+    public object Convert(object value,Type target,object parameter,CultureInfo culture){
+        if((string)parameter=="MtpOn"&&value as string=="开启")return "MTP";
+        return I18n.Translate(value as string)??value;
+    }
     public object ConvertBack(object value,Type target,object parameter,CultureInfo culture){throw new NotSupportedException();}
 }
 
@@ -104,7 +107,7 @@ partial class Manager {
         foreach(var pair in trayLabels)pair.Key.Text=I18n.Translate(pair.Value);
         foreach(var combo in localizedChoices){
             var label=new FrameworkElementFactory(typeof(TextBlock));
-            label.SetBinding(TextBlock.TextProperty,new Binding{Converter=new ChoiceTranslation()});
+            label.SetBinding(TextBlock.TextProperty,new Binding{Converter=new ChoiceTranslation(),ConverterParameter=combo.Name});
             combo.ItemTemplate=new DataTemplate{VisualTree=label};
         }
         UpdateModel();

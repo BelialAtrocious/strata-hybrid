@@ -1,4 +1,4 @@
-import json, os, sys, socket, _winapi, runpy, subprocess, shutil, re, locale
+import json, os, sys, socket, _winapi, runpy, subprocess, shutil, re, locale, hashlib, tempfile
 from pathlib import Path
 
 root=Path(__file__).resolve().parent
@@ -118,10 +118,61 @@ def check_expert_engine(pack):
         raise ValueError(message('此 Pack 需要带混合专家补丁的 Hybrid 引擎，上游原版 0.1.96 无法读取',
                                  'This pack requires the Hybrid mixed-expert engine; upstream 0.1.96 cannot read it'))
 
+# RadixArk/Qwen4-35B-A3B-Dflash2 at e2d573467f835d61d460885e34eb2b0fdd52f187.
+# Both DF2P v1 packs retain the original BF16 selector tables.
+QWEN_PACKS = {
+    405419008: 'b7db0283da0ac68ee28a338876ca71216af285f958b65a2e5af6d4352d6d0476',
+    539374592: 'ca3ab1736a53e2be35fce64b853c5d2d54b6bd795eb4cf15d8987c457b8136af',
+}
+
+
+def check_draft_file(path, expected):
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    with path.open('rb') as stream:
+        if not expected or hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
+            raise ValueError(message('Qwen4 DFlash2 文件不匹配，请核对版本或重新转换：',
+                                     'Qwen4 DFlash2 file mismatch. Check revision or convert again: ') + str(path))
+
+
+def convert_qwen_draft(source, output):
+    source, output = Path(source).resolve(), Path(output).absolute()
+    config = source.with_name('config.json')
+    if output.suffix.lower() != '.pack' or output.exists():
+        raise ValueError(message('请指定新的 .pack 文件。', 'Choose a new .pack file.'))
+    check_draft_file(config, '62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f')
+    check_draft_file(source, '50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d')
+    # Never expose a partial pack. Windows rename also refuses a destination
+    # created by another conversion while this one was running.
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        temp = Path(folder) / 'draft.pack'
+        subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', '-u',
+                        str(root/'terminal/tools/dflash2_pack.py'), '--q4_0',
+                        str(source), str(config), str(temp)], check=True)
+        check_draft_file(temp, QWEN_PACKS[405419008])
+        temp.rename(output)
+    print('Qwen4 DFlash2 Q4_0 + BF16:', output, flush=True)
+
+
+def qwen_draft_args(settings):
+    window = str(settings.get('QwenDraftWindow', '6'))
+    confidence = float(str(settings.get('QwenDraftConf', '0.35')))
+    if window not in ('2','3','4','5','6','7','8') or not 0 <= confidence <= 1:
+        raise ValueError('QwenDraftWindow: 2–8; QwenDraftConf: 0–1')
+    draft = Path(settings.get('QwenDraftPack') or '').resolve()
+    if not draft.is_file() or draft.suffix.lower() != '.pack':
+        raise ValueError(message('请选择 Qwen4 DFlash2 的 .pack 文件。', 'Select a Qwen4 DFlash2 .pack file.'))
+    check_draft_file(draft, QWEN_PACKS.get(draft.stat().st_size))
+    vocab = root/'terminal/data/draft_vocab.bin'
+    check_draft_file(vocab, 'b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91')
+    return ['--spec', window, '--suffix-draft', '0', '--draft', 'dflash2', '--draft-model', str(draft),
+            '--draft-fallback', 'none', '--draft-tap', 'block-input', '--mtp-draft-vocab', str(vocab),
+            '--draft-conf', str(confidence), '--spec-min-p', '0.4']
+
+
 def check_glimmer_profile(backend, cfg):
     # An older executable can silently ignore the new long-prefill pacing option.
     # Compare to the patch shipped with this manager, including for --check/export.
-    import hashlib
     sampled='0008-glimmer-rdna2-sampled-decode.patch'
     extended='0009-glimmer-hip-prefix-pacing.patch'
     required=(cfg['env'].get('GLIMMER_LONG_PREFILL_DUTY')=='auto' or
@@ -140,11 +191,12 @@ def check_glimmer_profile(backend, cfg):
                 if hashlib.file_digest(stream,'sha256').hexdigest()==manifest['files'][exe]:return
     except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         pass
+    profile='dot2-'+cfg['args'][cfg['args'].index('--prefill-chunk')+1]
     if required:
-        raise ValueError(message('dot2-1536 的 auto 和会话缓存需要带 0009 补丁的匹配引擎。请更新附加包，或选择固定占空比并将会话缓存设为 0。',
-                                 'dot2-1536 auto pacing and slot cache require the matching 0009 add-on. Update it or use a fixed duty and zero slot cache.'))
-    raise ValueError(message('dot2-1536 需要匹配的 strata-glimmer 引擎。请重新解压同版本主包与附加包。',
-                             'dot2-1536 requires a matching strata-glimmer engine. Extract the same version of both archives again.'))
+        raise ValueError(message(f'{profile} 的 auto 和会话缓存需要带 0009 补丁的匹配引擎。请更新附加包，或选择固定占空比并将会话缓存设为 0。',
+                                  f'{profile} auto pacing and slot cache require the matching 0009 add-on. Update it or use a fixed duty and zero slot cache.'))
+    raise ValueError(message(f'{profile} 需要匹配的 strata-glimmer 引擎。请重新解压同版本主包与附加包。',
+                              f'{profile} requires a matching strata-glimmer engine. Extract the same version of both archives again.'))
 
 
 def prepare(settings,export=None):
@@ -190,6 +242,8 @@ def prepare(settings,export=None):
     tok=path('Tokenizer',pack/'tokenizer');require(tok/'tokenizer.json');cfg['tokenizer']=str(tok)
     args=cfg['args']=[]
     rdna2_options(settings,cfg)
+    # Validate before any optional adapter conversion or model index update.
+    draft_args = qwen_draft_args(settings) if settings.get('MtpOn') == 'DFlash2' else None
     def add(flag,*values):args.extend(['--'+flag,*map(str,values)])
     source_pack=pack
     check_expert_engine(pack)
@@ -214,7 +268,12 @@ def prepare(settings,export=None):
     add('expert-cache','auto');add('resident-experts');add('prefill',settings.get('Prefill','auto'))
     for key,name in [('max-context','Context'),('kv-resident','Resident'),('kv','KV'),('vram-reserve-mib','Reserve')]:add(key,settings[name])
     args.extend(cache_arguments(settings))
-    if enabled('MtpOn','开启') and int(settings['Spec'])>0:
+    if draft_args:
+        # The bundled server preserves explicit flags in manual mode.
+        cfg['drafting']='manual'
+        cfg['env']['STRATA_POOL_SPIN_US']='1000'
+        args.extend(draft_args)
+    elif enabled('MtpOn','开启') and int(settings['Spec'])>0:
         mtp=path('MtpDir',native.parent/'mtp-rt-blk40');require(mtp/'experts.bin');require(mtp/'dense.bin')
         cfg.update(qwen4_mtp=str(mtp),qwen4_mtp_mode='on',qwen4_mtp_spec=int(settings['Spec']),
                    qwen4_mtp_min_p=float(settings['Threshold']))
@@ -239,6 +298,9 @@ def prepare(settings,export=None):
     for key,name in {'R':'EXPDEC_R','DR':'EXPDEC_DR','MinB':'EXPDEC_MINB','Keep':'RAM_KEEP_GIB','Pin':'ARENA_PIN_GIB'}.items():
         if settings.get(key,'auto')!='auto':env['STRATA_'+name]=settings[key]
     rdna2_preset(settings,env)
+    if draft_args:
+        for name in ('STRATA_MTP_HEAD_PROXY','STRATA_MTP_HIP_PRIO','STRATA_MTP_MULTI_COPY'):
+            env.pop(name,None)
     if bundled and files:
         for file,size in files.items():
             if file.startswith('mmproj') and (not vision or settings.get('Projector')):continue
@@ -290,6 +352,7 @@ def update_index(files,model):
 
 if __name__=='__main__':
     if '--prepare' in sys.argv:convert(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif sys.argv[1:2]==['--prepare-qwen-draft']:convert_qwen_draft(*sys.argv[2:])
     elif '--lora-inspect' in sys.argv:
         settings=json.loads(load(sys.argv[2]))
         # Force validation for the Inspect button, without changing the saved enable/disable setting.

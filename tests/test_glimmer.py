@@ -187,6 +187,23 @@ class GlimmerTests(unittest.TestCase):
         self.assertEqual(c['reasoning_effort'],'xhigh')
         self.assertEqual(c['sampling']['top_k'],64)
 
+    def test_dot2_512_uses_suffix_and_pacing_but_no_external_draft_or_slot_cache(self):
+        settings=dict(self.settings,GlimmerPrefill='dot2-512',GlimmerKV='q8_0',GlimmerSwaKV='q8_0',
+                      GlimmerContext='131072',GlimmerSlotCache='0',MtpOn='DFlash2',QwenDraftPack='missing.pack')
+        for duty,suffix in [('auto','auto'),('30','0'),('100','1')]:
+            cfg=glimmer.config(self.root,dict(settings,GlimmerLongPrefillDuty=duty,GlimmerSuffix=suffix))
+            self.assertEqual(cfg['env']['GLIMMER_PROMPT_DOT2'],'1')
+            self.assertEqual(cfg['env']['GLIMMER_RDNA2_PREFILL'],'1')
+            self.assertEqual(cfg['env'].get('GLIMMER_LONG_PREFILL_DUTY','100'),duty)
+            self.assertNotIn('STRATA_POOL_SPIN_US',cfg['env'])
+            self.assertEqual(cfg['args'][-2:],['--prefill-chunk','512'])
+            self.assertEqual(cfg['args'][cfg['args'].index('--suffix')+1],suffix)
+            self.assertTrue({'--draft','--draft-model','--mtp','--spec'}.isdisjoint(cfg['args']))
+        for key,value in [('GlimmerKV','auto'),('GlimmerSwaKV','fp16'),('GlimmerContext','131073'),
+                          ('GlimmerCpuFfn','1'),('GlimmerSlotCache','2048'),('GlimmerDrafting','dflash2')]:
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'dot2-512'):
+                glimmer.config(self.root,dict(settings,**{key:value}))
+
     def test_host_cache_requires_effective_dot2(self):
         cfg=dict(self.settings,GlimmerPrefill='dot2-1536',GlimmerKV='q8_0',GlimmerSwaKV='q8_0',
                  GlimmerContext='131072',GlimmerSlotCache='2048')
@@ -257,7 +274,7 @@ class GlimmerTests(unittest.TestCase):
                 self.assertEqual(cfg['args'][cfg['args'].index('--slot-cache-mib')+1],slots)
             else:
                 self.assertNotEqual(r.returncode,0)
-                self.assertIn(b'dot2-1536',r.stderr)
+                self.assertIn(settings['GlimmerPrefill'].encode(),r.stderr)
         manifest=native/'BUILD.json'
         check(False)
         for content in ('{',json.dumps(dict(info,patches=[])),json.dumps(dict(info,patches=[dict(entry,sha256='old')]))):
@@ -272,7 +289,9 @@ class GlimmerTests(unittest.TestCase):
         manifest.write_text(json.dumps(dict(info,patches=[entry,ext])),'utf8')
         check(True);check(True,'auto');check(True,'auto','2048');check(True,'50','2048')
         exe.write_bytes(b'old engine');check(False);check(False,'auto','2048')
-        exe.write_bytes(b'new engine');patchfile.unlink();check(False)
+        settings['GlimmerPrefill']='dot2-512';check(False,'auto')
+        exe.write_bytes(b'new engine');check(True,'auto')
+        patchfile.unlink();check(False)
 
     def test_bounded_gguf_metadata_reads(self):
         for data in (b'GGUF',b'GGUF'+struct.pack('<IQQ',3,0,2**63),fixture()[:-1]):
@@ -293,22 +312,25 @@ class GlimmerTests(unittest.TestCase):
 
     def test_matching_upstream_adapter_preserves_native_arguments(self):
         if not (PROJECT/'backend/glimmer').exists():self.skipTest('Native add-on not installed')
-        cfg=glimmer.config(self.root,self.settings)
+        configs=[glimmer.config(self.root,self.settings)]
+        for profile in glimmer.DOT2_PROFILES:
+            configs.append(glimmer.config(self.root,dict(self.settings,GlimmerPrefill=profile,GlimmerKV='q8_0',
+                                                       GlimmerSwaKV='q8_0',GlimmerLongPrefillDuty='auto')))
         code="""
 import json,sys
 from pathlib import Path
 local=Path(sys.argv[1]);sys.path[:0]=[str(local/'terminal'),str(local/'terminal/serve')]
 from serve import muse_kind
 from serve.server_parts.http_api import with_component_engine
-cfg=json.loads(sys.stdin.read())
-assert muse_kind.is_muse(cfg)
-assert not muse_kind.uses_muse_reader(cfg['exe'])
-assert with_component_engine(cfg)==cfg
-assert muse_kind.engine_args(cfg,exe=cfg['exe'],announce=False)==cfg['args']
+for cfg in json.loads(sys.stdin.read()):
+    assert muse_kind.is_muse(cfg)
+    assert not muse_kind.uses_muse_reader(cfg['exe'])
+    assert with_component_engine(cfg)==cfg
+    assert muse_kind.engine_args(cfg,exe=cfg['exe'],announce=False)==cfg['args']
 print('Matched Glimmer API argument routing passed')
 """
         result=subprocess.run([sys.executable,'-I','-X','utf8','-c',code,str(PROJECT/'backend/glimmer')],
-                              input=json.dumps(cfg),capture_output=True,text=True,timeout=30)
+                              input=json.dumps(configs),capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_export_import_contains_original_settings(self):

@@ -82,7 +82,7 @@ partial class Manager {
         Field("PromptCache","输入检查点数量","6");Field("CacheEvery","检查点间隔 · tokens","4096");
         Toggle("CacheTail","保留输入尾部检查点","开启");Toggle("CacheSpread","分散保留历史检查点","开启");
         Field("Pin","Arena Pin · GiB","auto");Field("Keep","RAM Keep · GiB","auto");Field("PleIo","PLE 读取方式","direct","direct","mmap","ram");
-        Toggle("LargePages","大页优化（管理员）","开启");Toggle("PleOn","启用 PLE","开启");Toggle("MtpOn","启用 MTP","开启");Toggle("DenseSame","Native 同时用于 Dense","开启");
+        Toggle("LargePages","大页优化（管理员）","开启");Toggle("PleOn","启用 PLE","开启");Toggle("DenseSame","Native 同时用于 Dense","开启");
         Field("Host","监听地址","127.0.0.1");Toggle("Browser","就绪后打开聊天");Field("ImageTokens","视觉 token 上限","1024");
         group=null;
         string[] labels={"Pack 目录","Native GGUF","PLE 分片","专家 Profile","MTP 目录","Tokenizer","视觉 mmproj","视觉程序","Python 程序"};
@@ -120,8 +120,12 @@ partial class Manager {
         return "无法读取大页权限";
     }
     void ValidateAdvanced(){
-        if(IsGlimmer){Number("GlimmerContext",4096,524288,true);Number("GlimmerSlotCache",0,16384,true);
+        if(IsGlimmer){double context=Number("GlimmerContext",4096,524288,true),cache=Number("GlimmerSlotCache",0,16384,true);
             if(Value("GlimmerCpuFfn")!="auto")Number("GlimmerCpuFfn",0,78,true);
+            if(GlimmerDot2&&Value("GlimmerDrafting")!="off")throw new Exception("使用 dot2 时请将 Glimmer 投机解码设为 off。");
+            if(Value("GlimmerPrefill")=="dot2-512"&&(cache!=0||context>131072||Value("GlimmerKV")!="q8_0"||Value("GlimmerSwaKV")!="q8_0"||
+                (Value("GlimmerCpuFfn")!="auto"&&Value("GlimmerCpuFfn")!="0")))
+                throw new Exception("dot2-512 需要双 q8_0、上下文不超过 131072、CPU FFN auto 或 0、会话缓存 0。");
             if(Value("LoraOn")=="开启")throw new Exception("Hybrid LoRA 仅适用于 Strata，请先关闭。");
             if(Value("Host")!="127.0.0.1"&&Value("Host")!="localhost")throw new Exception("此后端当前仅支持本机监听。");
             if(!File.Exists(Python()))throw new Exception("找不到 Python 程序。");return;}
@@ -139,6 +143,12 @@ partial class Manager {
         foreach(var key in new[]{"R","DR","MinB","Pin","Keep","Prefill"})if(Value(key)!="auto")Number(key,key=="Prefill"?512:key=="Pin"||key=="Keep"?0:1,key=="Prefill"?16384:key=="MinB"?16:key=="R"||key=="DR"?8:64,true);
         Number("Cache",0,16384,true);Number("Slots",1,128,true);Number("ImageTokens",1,65536,true);
         Number("PromptCache",0,64,true);Number("CacheEvery",0,524288,true);
+        if(Value("MtpOn")=="DFlash2"){
+            Number("QwenDraftWindow",2,8,true);Number("QwenDraftConf",0,1,false);
+            string draft=Value("QwenDraftPack");
+            if(!draft.EndsWith(".pack",StringComparison.OrdinalIgnoreCase)||!File.Exists(FileAt(draft)))
+                throw new Exception("请选择 Qwen4 DFlash2 的 .pack 文件。");
+        }else if(Value("MtpOn")=="开启"&&Value("Spec")!="0")Number("Threshold",0,1,false);
         if(Value("LoraOn")=="开启"){
             double scale;if(!double.TryParse(Value("LoraScale"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out scale)||double.IsNaN(scale)||double.IsInfinity(scale)||scale< -8||scale>8)throw new Exception("LoRA 强度必须是 -8 到 8 之间的有限数字。");
             if(!File.Exists(Value("LoraPath"))&&!Directory.Exists(Value("LoraPath")))throw new Exception("请选择存在的 LoRA 文件或 PEFT 目录。");
@@ -158,7 +168,7 @@ partial class Manager {
         var row=new DockPanel{Margin=new Thickness(0,0,0,8)};var b=new Button{Content="浏览…"};DockPanel.SetDock(b,Dock.Right);row.Children.Add(b);
         row.Children.Add(new TextBlock{Width=120,Text=label,VerticalAlignment=VerticalAlignment.Center});
         var box=new TextBox{Name=key};row.Children.Add(box);inputs[key]=box;defaults[key]="";Get<StackPanel>(panel).Children.Add(row);
-        b.Click+=(s,e)=>Guard(()=>{bool folder=key=="Pack"||key=="MtpDir"||key=="Tokenizer";string chosen=folder?Folder():Browse(key=="PythonExe"||key=="Reader"?"exe":key=="Profile"?"bin":"gguf");if(chosen!=null)box.Text=chosen;});
+        b.Click+=(s,e)=>Guard(()=>{bool folder=key=="Pack"||key=="MtpDir"||key=="Tokenizer";string chosen=folder?Folder():Browse(key=="PythonExe"||key=="Reader"?"exe":key=="Profile"?"bin":key=="QwenDraftPack"?"pack":"gguf");if(chosen!=null)box.Text=chosen;});
     }
     string Folder(){using(var d=new Forms.FolderBrowserDialog{SelectedPath=root})return d.ShowDialog()==Forms.DialogResult.OK?d.SelectedPath:null;}
     string Browse(string ext){var d=new Microsoft.Win32.OpenFileDialog{Filter=ext+"|*."+ext};return d.ShowDialog(w)==true?d.FileName:null;}
@@ -188,12 +198,17 @@ partial class Manager {
     string bundledModel;
     void RestoreBundled(){
         foreach(string k in paths)SetValue(k,"");
+        SetValue("QwenDraftPack","");
         Box("Model").Text=bundledModel;
         foreach(var k in new[]{"PleOn","MtpOn","DenseSame","Vision"})SetValue(k,defaults[k]);
         Message("已恢复随包模型路径。");
     }
     static string Unique(System.Collections.Generic.IEnumerable<string> files){
         var found=files.Take(2).ToArray();return found.Length==1?found[0]:null;
+    }
+    void DetectMtp(string dir){
+        SetValue("MtpDir",Unique(Directory.GetDirectories(dir,"*mtp*"))??"");
+        if(Value("MtpOn")!="DFlash2")SetValue("MtpOn",Value("MtpDir")==""?"关闭":"开启");
     }
     void Detect(string dir){
         if(Path.GetFullPath(dir).Equals(Path.GetFullPath(root),StringComparison.OrdinalIgnoreCase)){
@@ -203,8 +218,7 @@ partial class Manager {
             string rPack=Path.Combine(root,"pack");
             SetValue("Native",rNative);SetValue("Pack",Directory.Exists(rPack)?rPack:"");SetValue("Tokenizer",Directory.Exists(Path.Combine(rPack,"tokenizer"))?Path.Combine(rPack,"tokenizer"):"");
             SetValue("Profile",Directory.GetFiles(root,"*expert-profile*.bin").FirstOrDefault()??"");
-            SetValue("MtpDir",Unique(Directory.GetDirectories(root,"*mtp*"))??"");
-            SetValue("MtpOn",Value("MtpDir")==""?"关闭":"开启");
+            DetectMtp(root);
             string rRaw=null,rOrigin=null;
             string rSource=Path.Combine(root,"source.txt");
             if(File.Exists(rSource)){try{rRaw=File.ReadAllText(rSource).Trim();}catch(IOException){}}
@@ -248,12 +262,12 @@ partial class Manager {
         if(Value("Native")=="")bundledModel=Box("Model").Text;
         SetValue("Native",native);SetValue("Pack",Directory.Exists(pack)?pack:"");SetValue("Tokenizer",Directory.Exists(Path.Combine(pack,"tokenizer"))?Path.Combine(pack,"tokenizer"):"");
         SetValue("Profile",Directory.GetFiles(dir,"*expert-profile*.bin").FirstOrDefault()??"");
-        SetValue("MtpDir",Unique(Directory.GetDirectories(dir,"*mtp*"))??"");
+        DetectMtp(dir);
         SetValue("Projector",Unique(Directory.GetFiles(origin,"mmproj*.gguf"))??"");
         var stem=Regex.Replace(Path.GetFileNameWithoutExtension(File.Exists(raw)?raw:native),@"(?i)^(trunk|dense)\d*-|-00001-of-\d+$","");
         var ple=Unique(Directory.GetFiles(origin,"*.gguf").Where(p=>Path.GetFileName(p).StartsWith(stem+"-00002-of-",StringComparison.OrdinalIgnoreCase)));
         if(ple==null)ple=Unique(Directory.GetFiles(origin,"*.gguf").Where(p=>Regex.IsMatch(Path.GetFileName(p),"(?i)^(ngram|ple-)")));
-        SetValue("Ple",ple??"");SetValue("PleOn",ple==null?"关闭":"开启");SetValue("MtpOn",Value("MtpDir")==""?"关闭":"开启");SetValue("Vision",Value("Projector")==""?"关闭":"开启");
+        SetValue("Ple",ple??"");SetValue("PleOn",ple==null?"关闭":"开启");SetValue("Vision",Value("Projector")==""?"关闭":"开启");
         Message("已识别模型目录，请核对各分片与路径。");
     }
     static Settings ReadConfig(string file){
@@ -298,8 +312,11 @@ partial class Manager {
             int chunk=ga.IndexOf("--prefill-chunk");
             if(V(env,"GLIMMER_KV_FLASH_FP32")=="1"&&V(env,"GLIMMER_IQ_REPACK")=="0"&&chunk>=0&&chunk+1<ga.Count){
                 bool int8=V(env,"GLIMMER_RDNA2_PREFILL")=="1";
-                if(ga[chunk+1]=="512")glimmer["GlimmerPrefill"]=int8?"int8-512":"fp32-512";
-                if(ga[chunk+1]=="1536"&&int8&&V(env,"GLIMMER_PROMPT_DOT2")=="1")glimmer["GlimmerPrefill"]="dot2-1536";
+                if(int8&&V(env,"GLIMMER_PROMPT_DOT2")=="1"&&(ga[chunk+1]=="512"||ga[chunk+1]=="1536")){
+                    glimmer["GlimmerPrefill"]="dot2-"+ga[chunk+1];
+                    // Raw engine configs without a duty inherit the safe manager default.
+                    // Manager exports preserve explicit 100% in strata_hybrid_settings above.
+                }else if(ga[chunk+1]=="512")glimmer["GlimmerPrefill"]=int8?"int8-512":"fp32-512";
             }
             if(env.ContainsKey("GLIMMER_LONG_PREFILL_DUTY"))glimmer["GlimmerLongPrefillDuty"]=V(env,"GLIMMER_LONG_PREFILL_DUTY");
             return glimmer;
@@ -309,16 +326,21 @@ partial class Manager {
             if(saved.Count>0)return saved.ToDictionary(p=>p.Key,p=>Convert.ToString(p.Value,System.Globalization.CultureInfo.InvariantCulture));
             return new Settings{{"BackendKind","llama.cpp"},{"LlamaModel",V(data,"model")},{"LlamaContext",V(data,"context")}};
         }
-        var result=new Settings();
-        var args=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(x=>Convert.ToString(x)).ToList();
-        foreach(var pair in "pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile mtp:MtpDir spec:Spec spec-min-p:Threshold kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots prompt-cache:PromptCache prompt-cache-every:CacheEvery".Split(' ')){
-            var keys=pair.Split(':');int i=args.IndexOf("--"+keys[0]);if(i>=0)result[keys[1]]=args[i+1];
+        var result=new Settings{{"BackendKind","strata"}};
+        var args=((System.Collections.IEnumerable)data["args"]).Cast<object>().Select(x=>Convert.ToString(x,System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        int draft=args.IndexOf("--draft");
+        bool external=draft>=0&&draft+1<args.Count&&args[draft+1]=="dflash2";
+        string spec=external?"draft-model:QwenDraftPack spec:QwenDraftWindow draft-conf:QwenDraftConf":"mtp:MtpDir spec:Spec spec-min-p:Threshold";
+        foreach(var pair in ("pack:Pack native:Native ple-gguf:Ple ple-io:PleIo expert-profile:Profile kv:KV max-context:Context kv-resident:Resident prefill:Prefill vram-reserve-mib:Reserve conversation-cache-mib:Cache conversation-cache-slots:Slots prompt-cache:PromptCache prompt-cache-every:CacheEvery "+spec).Split(' ')){
+            var keys=pair.Split(':');int i=args.IndexOf("--"+keys[0]);if(i>=0&&i+1<args.Count)result[keys[1]]=args[i+1];
         }
+        if(external&&result.ContainsKey("QwenDraftWindow")&&!new[]{"2","3","4","5","6","7","8"}.Contains(result["QwenDraftWindow"]))
+            throw new Exception("QwenDraftWindow: 2–8");
         if(result.ContainsKey("Slots")&&result["Slots"]=="0")result.Remove("Slots");
         result["DenseSame"]=args.Contains("--native-dense-gguf")?"开启":"关闭";
         result["PleOn"]=args.Contains("--no-ple")?"关闭":"开启";
-        if(data.ContainsKey("qwen4_mtp"))result["MtpDir"]=V(data,"qwen4_mtp");
-        result["MtpOn"]=result.ContainsKey("MtpDir") && result["MtpDir"]!="" && V(data,"qwen4_mtp_mode")!="off"?"开启":"关闭";
+        if(!external&&data.ContainsKey("qwen4_mtp"))result["MtpDir"]=V(data,"qwen4_mtp");
+        result["MtpOn"]=external?"DFlash2":result.ContainsKey("MtpDir") && result["MtpDir"]!="" && V(data,"qwen4_mtp_mode")!="off"?"开启":"关闭";
         result["Deterministic"]=args.Contains("--deterministic")?"开启":"关闭";
         result["CacheTail"]=args.Contains("--prompt-cache-tail")?"开启":"关闭";
         result["CacheSpread"]=args.Contains("--prompt-cache-spread")?"开启":"关闭";
@@ -329,6 +351,7 @@ partial class Manager {
             if(name=="vision")result["Vision"]=src.ContainsKey("gpu")&&Equals(src["gpu"],true)?"HIP":"开启";
             foreach(var pair in map.Split(' ')){
                 var keys=pair.Split(':');object val;if(!src.TryGetValue((name=="env"?"STRATA_":"")+keys[0],out val)||val==null)continue;
+                if(external&&(keys[1]=="Spec"||keys[1]=="Threshold"))continue;
                 string value=Convert.ToString(val,System.Globalization.CultureInfo.InvariantCulture);
                 if(name=="env"&&flags.Contains(keys[1]))value=(value=="1")!=(keys[1]=="StreamOff")?"开启":"关闭";
                 if(keys[1]=="Browser")value=Equals(val,true)?"开启":"关闭";
@@ -370,6 +393,17 @@ partial class Manager {
         string file=Browse("gguf");if(file==null)return;var dir=Folder();if(dir==null)return;
         if(Directory.EnumerateFileSystemEntries(dir).Any())throw new Exception("请选择一个空的输出目录。");
         Tool(Python(),"-X utf8 -u launch.py --prepare \""+file+"\" \""+dir+"\"",()=>{Detect(dir);SelectPage(3);});
+    }
+    void ConvertQwenDraft(){
+        string source=Browse("safetensors");if(source==null)return;
+        var save=new Microsoft.Win32.SaveFileDialog{Filter="DFlash2|*.pack",DefaultExt=".pack",
+            FileName="Qwen4-DFlash2.q4_0.pack",InitialDirectory=Path.GetDirectoryName(source),OverwritePrompt=false};
+        if(save.ShowDialog(w)!=true)return;
+        string output=save.FileName;
+        if(File.Exists(output)||Directory.Exists(output)||!output.EndsWith(".pack",StringComparison.OrdinalIgnoreCase))
+            throw new Exception("请指定新的 .pack 文件。");
+        Tool(FileAt("runtime/python.exe"),"-I -B -X utf8 -u launch.py --prepare-qwen-draft \""+source+"\" \""+output+"\"",
+            ()=>{SetValue("QwenDraftPack",output);SelectPage(0);Message("转换完成。请检查配置并保存。");});
     }
     Process utility;
     IntPtr toolJob;

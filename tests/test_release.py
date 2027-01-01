@@ -57,7 +57,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_excludes_generated_files(self):
         for name in ("bin/logs/bench.json", "terminal/tests/test_server.py",
-                     "terminal/data/projection.gguf", "bin/tests/adapter.safetensors",
+                     "terminal/data/projection.gguf", "bin/tests/adapter.safetensors", "terminal/data/draft.PACK",
                      "runtime/__pycache__/module.pyc", "bin/.gitignore",
                      "terminal/.venv/pyvenv.cfg", "bin/engine.log"):
             with self.subTest(name=name):
@@ -70,7 +70,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(release.include(Path(name)))
 
     def test_default_paths_are_portable(self):
-        for name in ("Pack", "Native", "Ple", "Profile", "MtpDir",
+        for name in ("Pack", "Native", "Ple", "Profile", "MtpDir", "QwenDraftPack",
                       "Tokenizer", "Projector", "Reader", "PythonExe", "LlamaModel", "LlamaDraftModel", "LlamaProjector",
                       "GlimmerModel", "GlimmerDraftModel", "GlimmerProjector"):
             self.assertEqual(release.DEFAULT_SETTINGS[name], "")
@@ -78,6 +78,12 @@ class ReleaseTests(unittest.TestCase):
     def test_release_versions_and_native_suffix_defaults(self):
         self.assertIn('#define Version "'+release.VERSION+'"',(release.src/'installer.iss').read_text('utf8'))
         self.assertIn('strata-hybrid　'+release.VERSION+'<',(release.src/'Main.xaml').read_text('utf8'))
+        self.assertEqual(release.DEFAULT_SETTINGS['MtpOn'],'开启')
+        self.assertEqual(release.DEFAULT_SETTINGS['Spec'],'3')
+        self.assertEqual(release.DEFAULT_SETTINGS['Threshold'],'0.5')
+        self.assertEqual(release.DEFAULT_SETTINGS['QwenDraftWindow'],'6')
+        self.assertEqual(release.DEFAULT_SETTINGS['QwenDraftConf'],'0.35')
+        self.assertEqual(release.DEFAULT_SETTINGS['GlimmerPrefill'],'standard')
         self.assertEqual(release.DEFAULT_SETTINGS['GlimmerDrafting'],'off')
         self.assertEqual(release.DEFAULT_SETTINGS['GlimmerSuffix'],'auto')
         self.assertEqual(release.DEFAULT_SETTINGS['GlimmerSlotCache'],'0')
@@ -143,13 +149,14 @@ class ReleaseTests(unittest.TestCase):
                 (src/name).write_text('fixture','utf8')
             for name in (*release.DOCUMENTS,'README.md','strata-hybrid.exe'):(root/name).write_text('fixture','utf8')
             required=('bin/strata.exe','runtime/python.exe','terminal/serve/server.py','launch.py','lora_support.py',
+                       'terminal/data/draft_vocab.bin','terminal/tools/dflash2_pack.py',
                        'llama_support.py','llama/llama-server.exe','llama/ggml-hip.dll','llama/BUILD.json',
                        'glimmer_support.py','glimmer/strata-glimmer.exe',
                       'glimmer/terminal/serve/server.py','glimmer/BUILD.json','glimmer/LICENSE','glimmer/amdhip64_7.dll')
             local=('manager.json','run.json','run.shared-settings.json','run.glimmer.json','run.glimmer.shared-settings.json',
                    'glimmer-cache/tokenizer/tokenizer.json','lora-cache/adapter.bin','Glimmer.log','Kickskii.log',
                    'glimmer/terminal/__pycache__/server.pyc','glimmer/terminal/tests/test_server.py','glimmer/model.gguf',
-                   'llama/personal.txt','llama/old.dll','runtime/manager.json','terminal/run.json')
+                   'llama/personal.txt','llama/old.dll','runtime/manager.json','terminal/run.json','terminal/data/old.pack')
             for name in (*required,*local):
                 path=backend/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('local-data','utf8')
             (backend/'llama/BUILD.json').write_text(json.dumps({'files':{'llama-server.exe':'fixture','ggml-hip.dll':'fixture'}}),'utf8')

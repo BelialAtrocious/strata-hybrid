@@ -1,6 +1,6 @@
 # strata-hybrid
 
-> **1.6.0-preview.4 预发布**：[下载主包和可选的原生 Glimmer 附加包](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.4)。原生 `dot2-1536` 使用自动后缀预测，无需草稿模型。新增文本前缀恢复、滑窗检查点和可选的热点自适应预填充。主包仍含 Strata-Qwen 和 llama.cpp。**llama.cpp 的 HIP 超时问题仍未解决。** 详见[发布说明](RELEASE-NOTES.md)和[引擎说明](THREE-ENGINES.md)。
+> **1.6.0-preview.5 预发布**：[下载 Windows x64 主包和可选的 Glimmer 附加包](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.5)。管理器新增 Qwen4 外置 DFlash2 选择与离线转换、原生 Glimmer 后缀预测预设和 `dot2-512`。沿用 preview.4 的引擎与默认设置。**llama.cpp 的 Muse-Glimmer GPU Q8 路径仍有 HIP 超时风险。** 详见[发布说明](RELEASE-NOTES.md)和[引擎及实测说明](THREE-ENGINES.md)。
 
 > **1.5.0 正式版：双后端。** Strata 同步 [v0.1.96-rdna2-hotfix](https://github.com/Kickskii/Strata-gfx1031-fork/releases/tag/v0.1.96-rdna2-hotfix)，保留混合专家扩展；新增 **llama.cpp b13791 / HIP SDK 7.2**，直接运行通用稠密或 MoE GGUF。目标架构均为 `gfx1030 / gfx1031 / gfx1032`。1.5.0 发布时只在 RX 6800 上测试过 QWEN4 MoE。各版验证范围见[发布说明](RELEASE-NOTES.md)。
 
@@ -16,8 +16,8 @@
 
 ## 三步使用
 
-1. 从 [Releases](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.4) 下载 `strata-hybrid-1.6.0-preview.4.zip` 解压至新目录，或使用 `Setup-x64.exe` 安装。若需测试原生引擎，完全退出管理器，将同版本 `strata-glimmer-1.6.0-preview.4.zip` 解压到 `strata-hybrid.exe` 所在目录，合并 `backend` 文件夹，然后重新打开管理器。
-2. 选择**推理后端**：Strata 选择 QWEN4 模型目录，到「工具」页执行一键配置；llama.cpp 或 strata-glimmer 选择匹配的**原始 GGUF 第一片**，无需 Strata 转换或 rocBLAS 标定。三个后端参数独立。测试原生优化时，请在 strata-glimmer 中手动选择 `dot2-1536`，按[配置要求](THREE-ENGINES.md)设置全局和滑窗 KV。
+1. 从 [Releases](https://github.com/BelialAtrocious/strata-hybrid/releases/tag/v1.6.0-preview.5) 下载 `strata-hybrid-1.6.0-preview.5.zip` 解压至新目录，或使用 `Setup-x64.exe` 安装。若需测试原生 Glimmer，完全退出管理器，将同版本 `strata-glimmer-1.6.0-preview.5.zip` 解压到 `strata-hybrid.exe` 所在目录，合并 `backend` 文件夹，然后重新打开管理器。
+2. 选择**推理后端**：Strata 选择 Qwen4 模型目录，到「工具」页执行一键配置。默认使用 MTP；如需 DFlash2，在「启动配置」切换投机解码，选择已验证的 `.pack` 或[离线转换草稿](使用说明.md)。llama.cpp 和 strata-glimmer 直接选原始 GGUF 第一片。原生 Glimmer 点击「应用后缀预测预设」即可配置 `dot2-1536`，无需草稿模型。
 3. 点击**检查配置**、**启动服务**。API 地址默认为 `http://127.0.0.1:8179/v1`，模型名见 `/v1/models`。在已配置 `strata-hybrid` 的 OpenCode 中，两个 Glimmer 后端均选择 `strata-hybrid/muse-glimmer`，Qwen4 选择 `strata-hybrid/qwen4-35b-a3b`。切换前停止当前服务；切换模型后新建会话，避免沿用旧模型的提示和历史。
 
 Strata 的一键配置会自动完成：
@@ -51,7 +51,7 @@ Strata 的一键配置会自动完成：
 后端引擎、ROCm 运行时、视觉读取器、转换工具与文档来自
 [Kickskii/Strata-gfx1031-fork](https://github.com/Kickskii/Strata-gfx1031-fork)
 及其中引用的上游项目，遵循各自原始许可，详见发布包内 `backend/LICENSE` 与 [THIRD-PARTY.md](./THIRD-PARTY.md)。
-本仓库不包含任何模型权重；GGUF 由用户本地提供。
+主模型和外置草稿由用户本地提供，发布包不含权重。
 
 ## 从源码构建
 
@@ -66,7 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
 
 原生构建命令见 [engine-patches](engine-patches/README.md)。llama.cpp 使用同版本官方 CPU/服务器程序与自行编译的 HIP 7.2 插件，构建元数据和逐文件哈希见 `backend/llama/BUILD.json`。开发分支还须按 [三引擎说明](THREE-ENGINES.md) 导入 Glimmer。`build.ps1` 同步 Python 启动/适配模块并编译管理器。源码仓库不包含 `backend/`。
 
-preview.4 的附加包需要在固定版本 Glimmer 上按顺序应用并核验[补丁 0002 至 0009](engine-patches/README.md)。打包脚本会比对构建清单与补丁哈希。也可使用 `release.ps1 -GlimmerRuntime <新导入的glimmer目录> -Manager <单独编译的管理器EXE>`，直接从隔离产物读取，保留现有后端和管理器。
+preview.5 的附加包需要在固定版本 Glimmer 上按顺序应用并核验[补丁 0002 至 0009](engine-patches/README.md)。打包脚本会比对构建清单与补丁哈希。也可使用 `release.ps1 -GlimmerRuntime <新导入的glimmer目录> -Manager <单独编译的管理器EXE>`，直接从隔离产物读取，保留现有后端和管理器。
 
 生成可直接分发的发布压缩包（排除模型与运行时派生物）：
 

@@ -11,7 +11,8 @@ try {
     if($LASTEXITCODE){throw 'Test build failed'}
     & $python -I -X utf8 -c "import json,runpy,pathlib; pathlib.Path(r'$defaultsFile').write_text(json.dumps(runpy.run_path('release.py')['DEFAULT_SETTINGS'],ensure_ascii=False),encoding='utf8')"
     if($LASTEXITCODE){throw 'Could not export packaged defaults'}
-    $testArgs=@('','',$defaultsFile)
+    # Windows PowerShell 5.1 drops empty arguments to native programs.
+    $testArgs=@('-','-',$defaultsFile)
     if($Screenshot){$testArgs[0]=$Screenshot}
     if($Snapshot){$testArgs[1]=$Snapshot}
     & $testExe @testArgs

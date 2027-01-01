@@ -92,17 +92,26 @@
        <TextBlock Name="QwenSetupHint" Style="{StaticResource hint}" Margin="0,10,0,0">使用顺序：① 选择模型目录　② 在「工具」页点击「一键配置」　③ 回到本页点击「启动服务」。首次配置会自动标定显卡并准备模型，约需几分钟。</TextBlock>
      </StackPanel></Border>
        <Border Style="{StaticResource card}"><StackPanel><UniformGrid Name="EngineOptions" Columns="2"/><TextBlock Name="BackendHint" Style="{StaticResource hint}"/></StackPanel></Border>
+       <Border Name="QwenDraftCard" Style="{StaticResource card}"><StackPanel>
+        <UniformGrid Name="QwenDraftOptions" Columns="3"/>
+        <TextBlock Name="MtpHint" Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。窗口为 0 时关闭 MTP。</TextBlock>
+        <StackPanel Name="QwenPackPanel" Visibility="Collapsed">
+         <StackPanel Name="QwenPackPaths"/>
+         <Button Name="ConvertQwenDraft" HorizontalAlignment="Left" Margin="0,0,0,8">转换 safetensors…</Button>
+         <TextBlock Style="{StaticResource hint}">选择匹配的 .pack，或将 RadixArk/Qwen4-35B-A3B-Dflash2 的 model.safetensors 与 config.json 放在同一目录，离线转换为新文件。不会自动下载或回退到 MTP。</TextBlock>
+        </StackPanel>
+       </StackPanel></Border>
         <Border Name="LlamaCard" Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">llama.cpp · 通用 GGUF</TextBlock><StackPanel Name="LlamaPaths"/><UniformGrid Name="LlamaOptions" Columns="3"/>
           <TextBlock Style="{StaticResource hint}">Glimmer 输入嵌入选 ROCm0 时，IQ3_XXS 版本额外占用约 2.5 GiB 显存，可能影响自动分层。显存不足时选 auto。</TextBlock>
           <TextBlock Style="{StaticResource hint}">RX 6800 上，Muse-Glimmer 使用 q8_0 KV 时，即使关闭草稿，连续请求仍可能卡住。出现 HIP 错误时请停止服务并保留日志。</TextBlock>
          <TextBlock Style="{StaticResource heading}">投机解码</TextBlock><StackPanel Name="LlamaSpecPaths"/><UniformGrid Name="LlamaSpecOptions" Columns="3"/><TextBlock Style="{StaticResource hint}">MTP 需要兼容的预测头；DFlash/EAGLE 需要匹配的草稿模型。Muse-Glimmer 使用 GPU 和 q8_0 KV 时请选择 none，已禁用 DFlash2。上下文为所有并发槽位的总预算。</TextBlock></StackPanel></Border>
         <Border Name="GlimmerCard" Style="{StaticResource card}"><StackPanel>
-         <TextBlock Style="{StaticResource heading}">strata-glimmer · Muse-Glimmer</TextBlock>
+         <DockPanel Margin="0,0,0,12"><Button Name="GlimmerPreset" DockPanel.Dock="Right">应用后缀预测预设</Button><TextBlock Style="{StaticResource heading}" Margin="0" VerticalAlignment="Center" TextWrapping="Wrap">strata-glimmer · Muse-Glimmer</TextBlock></DockPanel>
          <StackPanel Name="GlimmerPaths"/><UniformGrid Name="GlimmerOptions" Columns="3"/>
-         <TextBlock Style="{StaticResource hint}">草稿和视觉默认关闭，开启时需指定匹配的文件。测试 dot2-1536 时，请将两项 KV 设为 q8_0，上下文设为 131072 或更小，关闭草稿，CPU FFN 设为 auto 或 0。</TextBlock>
-         <TextBlock Style="{StaticResource hint}">dot2 固定档在未缓存文本超过 8192 token 后生效，默认 30%，100% 不暂停。auto 从 513 token 起只读 Afterburner 热点，读数无效时按 30% 运行。会话缓存设为 2048 MiB 可在内存中复用文本前缀，设为 0 关闭额外缓存。</TextBlock>
+         <TextBlock Style="{StaticResource hint}">后缀预测预设：dot2-1536、双 q8_0、上下文最多 131072、草稿 off、后缀和 CPU FFN auto。改用 dot2-512 时请把会话缓存设为 0。草稿和视觉需另选匹配文件。</TextBlock>
+         <TextBlock Style="{StaticResource hint}">dot2 固定档在未缓存文本超过 8192 token 后生效，默认 30%，100% 不暂停。auto 从 513 token 起只读 Afterburner 热点，读数无效时按 30% 运行。仅 dot2-1536 可设 2048 MiB 会话缓存以复用文本前缀。</TextBlock>
         </StackPanel></Border>
-       <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">MTP 窗口含 1 个主模型 token。思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
+       <Border Style="{StaticResource card}"><StackPanel><DockPanel Margin="0,0,0,10"><Button Name="Advanced" DockPanel.Dock="Right">高级设置 →</Button><TextBlock Style="{StaticResource heading}">上下文与推理</TextBlock></DockPanel><UniformGrid Name="Options" Columns="4"/><TextBlock Style="{StaticResource hint}">思考预算设为 0 时由后端管理。</TextBlock></StackPanel></Border>
        <Border Name="LoraCard" Style="{StaticResource card}"><StackPanel>
        <TextBlock Style="{StaticResource heading}">LoRA 适配器 · 本地实验功能</TextBlock>
        <UniformGrid Name="LoraOptions" Columns="2"/>
@@ -140,7 +149,7 @@
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">模型与环境</TextBlock><WrapPanel><Button Name="Prepare">准备 GGUF…</Button><Button Name="Venv">创建 .venv</Button><Button Name="Unpack">解包运行库</Button><Button Name="Large">启用大页（管理员）</Button></WrapPanel><TextBlock Name="LargeState" Style="{StaticResource hint}" Margin="0,12,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}">设备与性能</TextBlock><WrapPanel><Button Name="Device">检测设备</Button><Button Name="Parity">一致性测试</Button><Button Name="Bench">运行基准测试</Button></WrapPanel><TextBlock Style="{StaticResource hint}" Margin="0,12,0,0">基准测试需要已就绪的服务。测试报告保存在 backend\bin\logs。</TextBlock></StackPanel></Border>
     </StackPanel></ScrollViewer>
-        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.4</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2 · Add-on&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: /v1/models&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
+        <Border Style="{StaticResource card}" VerticalAlignment="Top"><StackPanel><TextBlock Style="{StaticResource heading}">strata-hybrid　1.6.0-preview.5</TextBlock><TextBlock TextWrapping="Wrap" LineHeight="29">Strata-gfx1031-fork · 0.1.96 RDNA2 Hotfix&#10;llama.cpp · b13791 · HIP 7.2 / CPU&#10;strata-glimmer · 0.1.97 · HIP 7.2 · Add-on&#10;&#10;默认端口 8179 · OpenAI 兼容 API&#10;Strata: qwen4-35b-a3b&#10;llama.cpp: /v1/models&#10;Glimmer: muse-glimmer&#10;&#10;引擎与第三方许可见 THIRD-PARTY.md。界面与托盘交互参考 KVMem Manager。</TextBlock></StackPanel></Border>
   </Grid>
  </DockPanel>
 </Window>
